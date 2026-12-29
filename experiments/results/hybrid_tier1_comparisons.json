@@ -1,12 +1,12 @@
 {
   "schema_version": "4.0.0",
-  "harness_version": "0.6.0",
+  "harness_version": "0.6.1",
   "protocol_version": "3.5",
   "dataset_version": "1.3",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "add3388f34844f185c9fa6379729e06625056acf7d54ece22c10d15841565b40",
-  "git_commit_sha": "4623f35",
-  "timestamp_utc": "2026-12-20T11:50:59Z",
+  "git_commit_sha": "79920b8",
+  "timestamp_utc": "2026-12-27T20:04:37Z",
   "eval_mode": "full",
   "seed": 42,
   "beta": 0.5,
@@ -14,6 +14,7 @@
   "n_targets": 27,
   "global_holm_family_size": 42,
   "classical_leader": "pykvfinder",
+  "seeded_track_b_classical_leader": "sbsmma",
   "families": {
     "vs_fpocket_volume_full": {
       "baseline_solver": "fpocket_volume",
@@ -24,7 +25,6 @@
         "fpocket_volume": 0.0005,
         "essa_fpocket": 0.0,
         "apop": 0.126,
-        "allopred": 0.0,
         "deeppocket": 0.02275,
         "mef_allosite": 0.0,
         "deepallo": 0.846,
@@ -205,96 +205,6 @@
             "mean_mass_candidate_greater": 0.30726868077379055,
             "mean_mass_rope": 0.6404833620692802,
             "mean_mass_baseline_greater": 0.05224795715692917,
-            "rope_low": -0.03,
-            "rope_high": 0.03,
-            "prior_strength": 0.5,
-            "n": 27.0
-          }
-        },
-        {
-          "baseline_name": "fpocket_volume",
-          "candidate_name": "allopred",
-          "parity_status": "seed_mismatch_warning",
-          "parity_comparable": false,
-          "n_paired_targets": 27,
-          "n_family_tests": 6,
-          "global_holm_family_size": 42,
-          "holm_mathematically_infeasible": false,
-          "global_holm_mathematically_infeasible": false,
-          "underpowered_subset_warning": false,
-          "mean_pr_auc_baseline": 0.120699,
-          "mean_pr_auc_candidate": 0.10835,
-          "delta_pr_auc": -0.012348,
-          "mean_auroc_baseline": 0.631624,
-          "mean_auroc_candidate": 0.641475,
-          "delta_auroc": 0.009851,
-          "mean_max_ji_top5_baseline": 0.105319,
-          "mean_max_ji_top5_candidate": 0.128717,
-          "delta_max_ji_top5": 0.023398,
-          "verdict": "SEED_REGIME_UNCOMPARABLE",
-          "pr_auc_gate": {
-            "passed": false,
-            "p_holm": 1.0,
-            "p_holm_global": null,
-            "p_one_sided_greater": 1.0,
-            "p_two_sided": 0.96961,
-            "r_rb": 0.008547,
-            "bca_ci": [
-              -0.041785,
-              0.008738
-            ],
-            "ipw_mean_diff": -0.007026
-          },
-          "auroc_gate": {
-            "passed": false,
-            "p_holm": 0.275303,
-            "p_holm_global": null,
-            "p_one_sided_greater": 0.275303,
-            "p_two_sided": 0.550606,
-            "r_rb": 0.133903,
-            "bca_ci": [
-              -0.020254,
-              0.040331
-            ],
-            "ipw_mean_diff": 0.015047
-          },
-          "prevalence_neutral_pass": false,
-          "tost_rope_equivalence": {
-            "equivalent": false,
-            "auroc_equivalent": true,
-            "prauc_equivalent": false,
-            "prauc_noninferior_95": false,
-            "prauc_lcl_95": -0.035998793580757395,
-            "rope_auroc": 0.04,
-            "rope_prauc": 0.03,
-            "auroc_ci90": {
-              "point": 0.009851403877984976,
-              "ci_low": -0.015452160606062266,
-              "ci_high": 0.03429942880574594,
-              "se": 0.015104499173672584,
-              "z0": -0.04137116513242771,
-              "a": 0.006637109152880077,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            },
-            "prauc_ci90": {
-              "point": -0.012348462198991559,
-              "ci_low": -0.035998793580757395,
-              "ci_high": 0.0057479690130453785,
-              "se": 0.012494676066603521,
-              "z0": -0.02506890825871106,
-              "a": -0.03810539517109645,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            }
-          },
-          "bayesian_signed_rank": {
-            "p_candidate_greater": 0.005,
-            "p_rope": 0.9015,
-            "p_baseline_greater": 0.0935,
-            "mean_mass_candidate_greater": 0.15151648752020155,
-            "mean_mass_rope": 0.5544650936536232,
-            "mean_mass_baseline_greater": 0.2940184188261752,
             "rope_low": -0.03,
             "rope_high": 0.03,
             "prior_strength": 0.5,
@@ -672,7 +582,6 @@
         "pykvfinder": 0.01675,
         "essa_fpocket": 0.0,
         "apop": 0.122,
-        "allopred": 0.0,
         "deeppocket": 0.0205,
         "mef_allosite": 0.0,
         "deepallo": 0.838,
@@ -853,96 +762,6 @@
             "mean_mass_candidate_greater": 0.3542542879741359,
             "mean_mass_rope": 0.4227398878964624,
             "mean_mass_baseline_greater": 0.22300582412940168,
-            "rope_low": -0.03,
-            "rope_high": 0.03,
-            "prior_strength": 0.5,
-            "n": 27.0
-          }
-        },
-        {
-          "baseline_name": "pykvfinder",
-          "candidate_name": "allopred",
-          "parity_status": "seed_mismatch_warning",
-          "parity_comparable": false,
-          "n_paired_targets": 27,
-          "n_family_tests": 6,
-          "global_holm_family_size": 42,
-          "holm_mathematically_infeasible": false,
-          "global_holm_mathematically_infeasible": false,
-          "underpowered_subset_warning": false,
-          "mean_pr_auc_baseline": 0.147185,
-          "mean_pr_auc_candidate": 0.10835,
-          "delta_pr_auc": -0.038834,
-          "mean_auroc_baseline": 0.703948,
-          "mean_auroc_candidate": 0.641475,
-          "delta_auroc": -0.062473,
-          "mean_max_ji_top5_baseline": 0.158453,
-          "mean_max_ji_top5_candidate": 0.128717,
-          "delta_max_ji_top5": -0.029736,
-          "verdict": "SEED_REGIME_UNCOMPARABLE",
-          "pr_auc_gate": {
-            "passed": false,
-            "p_holm": 1.0,
-            "p_holm_global": null,
-            "p_one_sided_greater": 1.0,
-            "p_two_sided": 0.069227,
-            "r_rb": -0.402116,
-            "bca_ci": [
-              -0.094356,
-              -0.006006
-            ],
-            "ipw_mean_diff": -0.04223
-          },
-          "auroc_gate": {
-            "passed": false,
-            "p_holm": 1.0,
-            "p_holm_global": null,
-            "p_one_sided_greater": 1.0,
-            "p_two_sided": 0.007586,
-            "r_rb": -0.57672,
-            "bca_ci": [
-              -0.108379,
-              -0.030552
-            ],
-            "ipw_mean_diff": -0.067537
-          },
-          "prevalence_neutral_pass": false,
-          "tost_rope_equivalence": {
-            "equivalent": false,
-            "auroc_equivalent": false,
-            "prauc_equivalent": false,
-            "prauc_noninferior_95": false,
-            "prauc_lcl_95": -0.0813549498030795,
-            "rope_auroc": 0.04,
-            "rope_prauc": 0.03,
-            "auroc_ci90": {
-              "point": -0.06247315422636062,
-              "ci_low": -0.09913361613812377,
-              "ci_high": -0.03418505548653647,
-              "se": 0.019385287883791142,
-              "z0": -0.038862518354400494,
-              "a": -0.03477837270296563,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            },
-            "prauc_ci90": {
-              "point": -0.03883444949739972,
-              "ci_low": -0.0813549498030795,
-              "ci_high": -0.011019777574965429,
-              "se": 0.020624043154900917,
-              "z0": -0.07024331382191673,
-              "a": -0.04832881868223496,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            }
-          },
-          "bayesian_signed_rank": {
-            "p_candidate_greater": 0.01075,
-            "p_rope": 0.45275,
-            "p_baseline_greater": 0.5365,
-            "mean_mass_candidate_greater": 0.14781644415444473,
-            "mean_mass_rope": 0.4173615248756215,
-            "mean_mass_baseline_greater": 0.4348220309699337,
             "rope_low": -0.03,
             "rope_high": 0.03,
             "prior_strength": 0.5,
@@ -1320,7 +1139,6 @@
         "p2rank": 0.001,
         "essa_fpocket": 0.0,
         "apop": 0.12625,
-        "allopred": 0.0,
         "deeppocket": 0.02275,
         "mef_allosite": 0.0,
         "deepallo": 0.84525,
@@ -1501,96 +1319,6 @@
             "mean_mass_candidate_greater": 0.4319165631922149,
             "mean_mass_rope": 0.3375476077999304,
             "mean_mass_baseline_greater": 0.23053582900785463,
-            "rope_low": -0.03,
-            "rope_high": 0.03,
-            "prior_strength": 0.5,
-            "n": 27.0
-          }
-        },
-        {
-          "baseline_name": "p2rank",
-          "candidate_name": "allopred",
-          "parity_status": "seed_mismatch_warning",
-          "parity_comparable": false,
-          "n_paired_targets": 27,
-          "n_family_tests": 6,
-          "global_holm_family_size": 42,
-          "holm_mathematically_infeasible": false,
-          "global_holm_mathematically_infeasible": false,
-          "underpowered_subset_warning": false,
-          "mean_pr_auc_baseline": 0.127059,
-          "mean_pr_auc_candidate": 0.10835,
-          "delta_pr_auc": -0.018708,
-          "mean_auroc_baseline": 0.680633,
-          "mean_auroc_candidate": 0.641475,
-          "delta_auroc": -0.039159,
-          "mean_max_ji_top5_baseline": 0.157106,
-          "mean_max_ji_top5_candidate": 0.128717,
-          "delta_max_ji_top5": -0.028388,
-          "verdict": "SEED_REGIME_UNCOMPARABLE",
-          "pr_auc_gate": {
-            "passed": false,
-            "p_holm": 1.0,
-            "p_holm_global": null,
-            "p_one_sided_greater": 1.0,
-            "p_two_sided": 0.455318,
-            "r_rb": -0.169312,
-            "bca_ci": [
-              -0.056355,
-              0.010153
-            ],
-            "ipw_mean_diff": -0.018659
-          },
-          "auroc_gate": {
-            "passed": false,
-            "p_holm": 1.0,
-            "p_holm_global": null,
-            "p_one_sided_greater": 1.0,
-            "p_two_sided": 0.238572,
-            "r_rb": -0.26455,
-            "bca_ci": [
-              -0.096491,
-              0.011549
-            ],
-            "ipw_mean_diff": -0.034008
-          },
-          "prevalence_neutral_pass": false,
-          "tost_rope_equivalence": {
-            "equivalent": false,
-            "auroc_equivalent": false,
-            "prauc_equivalent": false,
-            "prauc_noninferior_95": false,
-            "prauc_lcl_95": -0.049212313012902,
-            "rope_auroc": 0.04,
-            "rope_prauc": 0.03,
-            "auroc_ci90": {
-              "point": -0.03915850947580373,
-              "ci_low": -0.0891767293903336,
-              "ci_high": 0.003367081939095304,
-              "se": 0.028347932647775506,
-              "z0": -0.02757640573939172,
-              "a": -0.015854526468086445,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            },
-            "prauc_ci90": {
-              "point": -0.018708381477982712,
-              "ci_low": -0.049212313012902,
-              "ci_high": 0.006671430969830192,
-              "se": 0.016814238353770765,
-              "z0": -0.00689328234658798,
-              "a": -0.022885425437182184,
-              "alpha": 0.1,
-              "n_resamples": 4000
-            }
-          },
-          "bayesian_signed_rank": {
-            "p_candidate_greater": 0.04,
-            "p_rope": 0.5945,
-            "p_baseline_greater": 0.3655,
-            "mean_mass_candidate_greater": 0.20620800062133837,
-            "mean_mass_rope": 0.4233689514243182,
-            "mean_mass_baseline_greater": 0.3704230479543435,
             "rope_low": -0.03,
             "rope_high": 0.03,
             "prior_strength": 0.5,
@@ -1951,6 +1679,108 @@
             "mean_mass_candidate_greater": 0.28296791168004015,
             "mean_mass_rope": 0.29356979770638714,
             "mean_mass_baseline_greater": 0.42346229061357277,
+            "rope_low": -0.03,
+            "rope_high": 0.03,
+            "prior_strength": 0.5,
+            "n": 27.0
+          }
+        }
+      ]
+    },
+    "vs_seeded_track_b_classical_leader_full": {
+      "baseline_solver": "sbsmma",
+      "n_family_tests": 1,
+      "unverified_invariance_warning": false,
+      "offline_nulls_asymmetry_warning": false,
+      "rank1_stability": {
+        "sbsmma": 0.0405,
+        "allopred": 0.9595
+      },
+      "comparisons": [
+        {
+          "baseline_name": "sbsmma",
+          "candidate_name": "allopred",
+          "parity_status": "ml_vs_physics_warning",
+          "parity_comparable": true,
+          "n_paired_targets": 27,
+          "n_family_tests": 1,
+          "global_holm_family_size": 42,
+          "holm_mathematically_infeasible": false,
+          "global_holm_mathematically_infeasible": false,
+          "underpowered_subset_warning": false,
+          "mean_pr_auc_baseline": 0.076142,
+          "mean_pr_auc_candidate": 0.10835,
+          "delta_pr_auc": 0.032209,
+          "mean_auroc_baseline": 0.628468,
+          "mean_auroc_candidate": 0.641475,
+          "delta_auroc": 0.013007,
+          "mean_max_ji_top5_baseline": 0.073759,
+          "mean_max_ji_top5_candidate": 0.128717,
+          "delta_max_ji_top5": 0.054958,
+          "verdict": "NOT_SUPERIOR",
+          "pr_auc_gate": {
+            "passed": false,
+            "p_holm": 0.16211,
+            "p_holm_global": 1.0,
+            "p_one_sided_greater": 0.16211,
+            "p_two_sided": 0.32422,
+            "r_rb": 0.222222,
+            "bca_ci": [
+              0.001572,
+              0.086198
+            ],
+            "ipw_mean_diff": 0.03249
+          },
+          "auroc_gate": {
+            "passed": false,
+            "p_holm": 0.383804,
+            "p_holm_global": 1.0,
+            "p_one_sided_greater": 0.383804,
+            "p_two_sided": 0.767608,
+            "r_rb": 0.068783,
+            "bca_ci": [
+              -0.099636,
+              0.115751
+            ],
+            "ipw_mean_diff": 0.00537
+          },
+          "prevalence_neutral_pass": true,
+          "tost_rope_equivalence": {
+            "equivalent": false,
+            "auroc_equivalent": false,
+            "prauc_equivalent": false,
+            "prauc_noninferior_95": true,
+            "prauc_lcl_95": 0.006279489365884695,
+            "rope_auroc": 0.04,
+            "rope_prauc": 0.03,
+            "auroc_ci90": {
+              "point": 0.013007123599871174,
+              "ci_low": -0.07784673652520384,
+              "ci_high": 0.095334443480109,
+              "se": 0.05258459432643832,
+              "z0": -0.006266611701750474,
+              "a": -0.009616592328410752,
+              "alpha": 0.1,
+              "n_resamples": 4000
+            },
+            "prauc_ci90": {
+              "point": 0.032208777642399426,
+              "ci_low": 0.006279489365884695,
+              "ci_high": 0.07679154793134714,
+              "se": 0.02035647812079254,
+              "z0": 0.08469986914787066,
+              "a": 0.0683281997704462,
+              "alpha": 0.1,
+              "n_resamples": 4000
+            }
+          },
+          "bayesian_signed_rank": {
+            "p_candidate_greater": 0.29225,
+            "p_rope": 0.703,
+            "p_baseline_greater": 0.00475,
+            "mean_mass_candidate_greater": 0.3749672038255635,
+            "mean_mass_rope": 0.4646332729012745,
+            "mean_mass_baseline_greater": 0.16039952327316206,
             "rope_low": -0.03,
             "rope_high": 0.03,
             "prior_strength": 0.5,

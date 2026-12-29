@@ -1,12 +1,12 @@
 {
   "schema_version": "4.0.0",
-  "harness_version": "0.6.0",
+  "harness_version": "0.6.1",
   "protocol_version": "3.5",
   "dataset_version": "1.3",
   "dataset_tier": "tier1_dev",
   "manifest_sha256": "add3388f34844f185c9fa6379729e06625056acf7d54ece22c10d15841565b40",
-  "git_commit_sha": "4623f35",
-  "timestamp_utc": "2026-12-20T11:50:59Z",
+  "git_commit_sha": "79920b8",
+  "timestamp_utc": "2026-12-27T20:04:37Z",
   "eval_mode": "full",
   "seed": 42,
   "beta": 0.5,
@@ -22,13 +22,8 @@
       "offline_nulls_asymmetry_warning": false,
       "rank1_stability": {
         "random_noise": 0.001,
-        "stt_kirchhoff": 0.0,
-        "gnm_markov": 0.0,
-        "bond_to_bond_track_a": 0.02975,
-        "enm_prs_track_a": 0.0,
-        "essa_track_a": 0.20975,
-        "rin_betweenness": 0.7595,
-        "qdgp_saarinen": 0.0
+        "essa_track_a": 0.2185,
+        "rin_betweenness": 0.7805
       },
       "comparisons": [
         {
@@ -671,11 +666,9 @@
       "rank1_stability": {
         "naive_proximity": 0.0,
         "stt_kirchhoff": 0.0,
-        "gnm_markov": 0.0,
-        "bond_to_bond_track_a": 0.03025,
+        "gnm_markov": 0.0015,
+        "bond_to_bond_track_a": 0.9985,
         "enm_prs_track_a": 0.0,
-        "essa_track_a": 0.20975,
-        "rin_betweenness": 0.76,
         "qdgp_saarinen": 0.0
       },
       "comparisons": [
@@ -1317,14 +1310,10 @@
       "unverified_invariance_warning": false,
       "offline_nulls_asymmetry_warning": false,
       "rank1_stability": {
-        "fpocket_volume": 0.12425,
-        "bond_to_bond_bagpype": 0.0005,
-        "enm_prs_anm": 0.0,
+        "fpocket_volume": 0.1245,
         "essa_prody": 0.0,
-        "sbsmma": 0.00025,
-        "ohm": 0.0,
         "frustratometer_awsem": 0.0,
-        "ghecom": 0.0555,
+        "ghecom": 0.056,
         "pykvfinder": 0.7915,
         "autosite": 0.028,
         "gnm_transfer_entropy": 0.0
@@ -2239,14 +2228,10 @@
       "offline_nulls_asymmetry_warning": false,
       "rank1_stability": {
         "pykvfinder": 0.7915,
-        "bond_to_bond_bagpype": 0.0005,
-        "enm_prs_anm": 0.0,
         "essa_prody": 0.0,
-        "sbsmma": 0.00025,
-        "ohm": 0.0,
         "frustratometer_awsem": 0.0,
-        "fpocket_volume": 0.12425,
-        "ghecom": 0.0555,
+        "fpocket_volume": 0.1245,
+        "ghecom": 0.056,
         "autosite": 0.028,
         "gnm_transfer_entropy": 0.0
       },
