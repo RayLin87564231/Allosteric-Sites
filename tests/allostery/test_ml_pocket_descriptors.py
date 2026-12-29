@@ -12,7 +12,6 @@ import pytest
 
 from allostery._ml_runtime import (
     get_model_checkpoint_sha256,
-    measure_raw_vs_canonical_se3_drift,
     ml_tool_path,
 )
 from allostery._shared import write_cleaned_pdb
@@ -284,29 +283,38 @@ def test_traditional_ml_preserve_order_and_java_home_fallback(
 
 
 @pytest.mark.requires_structures
+@pytest.mark.parametrize("scls", [FPocketPocketScoreSolver, FPocketDrugScoreSolver, P2RankSolver])
 def test_traditional_ml_real_solvers_on_tier1_sample_and_se3_invariance(
+    scls: type[Any],
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    measure_raw_vs_canonical_se3_drift: Callable[..., dict[str, Any]],
 ) -> None:
-    if not ml_tool_path("envs/biophys/bin/fpocket").exists():
-        pytest.skip("Local .tools/ ML binaries not provisioned")
+    if scls is P2RankSolver:
+        if not ml_tool_path("p2rank/p2rank_2.5.1/prank").exists():
+            pytest.skip("Local .tools/ P2Rank binary not provisioned")
+        try:
+            _resolve_p2rank_java_home()
+        except FileNotFoundError:
+            pytest.skip("OpenJDK runtime for P2Rank not provisioned")
+    elif not ml_tool_path("envs/biophys/bin/fpocket").exists():
+        pytest.skip("Local .tools/ fpocket binary not provisioned")
 
     struct, graph, ortho_keys = reference_structure_r1
-    for scls in (FPocketPocketScoreSolver, FPocketDrugScoreSolver, P2RankSolver):
-        canon_solver = scls(canonicalize_se3=True)
-        raw_solver = scls(canonicalize_se3=False)
+    canon_solver = scls(canonicalize_se3=True)
+    raw_solver = scls(canonicalize_se3=False)
 
-        out = canon_solver.solve(struct, graph, ortho_keys, seed=42)
-        validated = SolverOutput.model_validate(out)
-        arr = np.asarray(validated.residue_scores, dtype=np.float64)
-        assert arr.shape == (len(struct.residues),)
-        assert np.all(np.isfinite(arr))
-        assert float(np.max(arr)) > float(np.min(arr))
+    out = canon_solver.solve(struct, graph, ortho_keys, seed=42)
+    validated = SolverOutput.model_validate(out)
+    arr = np.asarray(validated.residue_scores, dtype=np.float64)
+    assert arr.shape == (len(struct.residues),)
+    assert np.all(np.isfinite(arr))
+    assert float(np.max(arr)) > float(np.min(arr))
 
-        drift = measure_raw_vs_canonical_se3_drift(
-            lambda s, rs=raw_solver: rs.solve(s, graph, ortho_keys, seed=42),
-            lambda s, cs=canon_solver: cs.solve(s, graph, ortho_keys, seed=42),
-            struct,
-            seed=42,
-        )
-        assert drift["canonical_passed"] is True
-        assert drift["canonicalized_se3_drift"] <= 1e-6
+    drift = measure_raw_vs_canonical_se3_drift(
+        lambda s, rs=raw_solver: rs.solve(s, graph, ortho_keys, seed=42),
+        lambda s, cs=canon_solver: cs.solve(s, graph, ortho_keys, seed=42),
+        struct,
+        seed=42,
+    )
+    assert drift["canonical_passed"] is True
+    assert drift["canonicalized_se3_drift"] <= 1e-6

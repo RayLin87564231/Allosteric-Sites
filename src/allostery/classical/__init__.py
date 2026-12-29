@@ -16,10 +16,8 @@ from typing import Any
 
 from allostery.interface import AllostericSolver
 from allostery.registry import (
-    ABLATION_COMPANION_PAIRS,
     get_solver_class_by_classname,
     get_solvers,
-    list_solvers,
 )
 
 CLASSICAL_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = get_solvers("classical")
@@ -28,14 +26,6 @@ CLASSICAL_ABLATION_SOLVER_REGISTRY: dict[str, type[AllostericSolver]] = {
     for name, cls in get_solvers("classical", include_ablations=True).items()
     if name not in CLASSICAL_SOLVER_REGISTRY
 }
-CLASSICAL_TRACK_A_SOLVERS: tuple[str, ...] = list_solvers("classical", track="A")
-CLASSICAL_TRACK_B_SOLVERS: tuple[str, ...] = list_solvers("classical", track="B")
-CLASSICAL_STANDARD_SOLVERS: tuple[str, ...] = list_solvers("classical")
-CLASSICAL_DETRENDED_PAIRS: tuple[tuple[str, str], ...] = tuple(
-    (base, det)
-    for base, det in ABLATION_COMPANION_PAIRS
-    if base in CLASSICAL_SOLVER_REGISTRY or det in CLASSICAL_ABLATION_SOLVER_REGISTRY
-)
 
 _SOLVER_CLASSES: dict[str, type[AllostericSolver]] = {
     cls.__name__: cls for cls in (*CLASSICAL_SOLVER_REGISTRY.values(), *CLASSICAL_ABLATION_SOLVER_REGISTRY.values())
@@ -45,11 +35,7 @@ globals().update(_SOLVER_CLASSES)
 __all__ = sorted(
     [
         "CLASSICAL_ABLATION_SOLVER_REGISTRY",
-        "CLASSICAL_DETRENDED_PAIRS",
         "CLASSICAL_SOLVER_REGISTRY",
-        "CLASSICAL_STANDARD_SOLVERS",
-        "CLASSICAL_TRACK_A_SOLVERS",
-        "CLASSICAL_TRACK_B_SOLVERS",
         *_SOLVER_CLASSES,
     ]
 )

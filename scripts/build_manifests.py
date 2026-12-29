@@ -1900,8 +1900,6 @@ def map_holo_site_symmetrically(
     )
     all_mapped = {k for s in sites for k in s}
     mapped_sorted = sorted(all_mapped, key=lambda k: _parse_res_key(k) or (k, 0, ""))
-    if not sites and mapped_sorted:
-        sites = cluster_residues_spatial(apo_atoms, mapped_sorted, cutoff=8.0)
 
     is_interchain = any(len({k.split(":", 1)[0] for k in s}) >= 2 for s in sites)
 
@@ -3331,7 +3329,7 @@ def audit_within_tier_redundancy(
 ) -> dict[str, Any]:
     """Audit within-tier UniProt, ``homolog_cluster``, seq_id, and TM-score uniqueness.
 
-    Strictly redacts ``tier2_holdout`` target IDs in all returned summaries.
+    Strictly redacts ``tier2_holdout`` and ``tier3_challenge`` target IDs in all returned summaries.
     """
     per_tier: dict[str, Any] = {}
     total_violations = 0
@@ -3738,12 +3736,15 @@ def build_tier3_manifest(
     now_utc: str | None = None,
     struct_dir: Path = STRUCT_DIR,
     tier3_dir: Path = TIER3_EXISTING_DIR,
+    version: str = MANIFEST_VERSION,
+    allow_download: bool = True,
     skip_rcsb_myosin_check: bool = False,
 ) -> tuple[TierManifest, dict[str, Any]]:
     """Build Tier 3 Challenge Targets + Dual-Reporting Controls (7 entries)."""
     timestamp = now_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     myosin_rcsb = {} if skip_rcsb_myosin_check else verify_rcsb_myosin_candidates()
-    download_many_cifs(["9I8P", "9GZ2", "31GZ", "2G1T"], dest_dir=struct_dir, max_workers=4)
+    if allow_download:
+        download_many_cifs(["9I8P", "9GZ2", "2G1T"], dest_dir=struct_dir, max_workers=4)
 
     entries: list[BenchmarkEntry] = []
 
@@ -3896,7 +3897,7 @@ def build_tier3_manifest(
             scope_note=(
                 "Leakage-free truly myristoyl-empty apo human P00519 ABL1 kinase control "
                 "(2G1T Chain D, 1.80 A X-ray, ZERO MYR/AY7 in C-lobe pocket, unbent alphaI-helix 25.62 deg, "
-                "cryptic pocket_rmsd=2.593 A). Isoform IB +19 AA SIFTS offset applies."
+                f"cryptic pocket_rmsd={rmsd_2g1t} A). Isoform IB +19 AA SIFTS offset applies."
             ),
             notes=(
                 f"Verified 2G1T nonpolymer entities={all_2g1t_ligs} (zero C-lobe allosteric ligand); "
@@ -4049,7 +4050,7 @@ def build_tier3_manifest(
             scope_note=(
                 "Tier R1 atomic human P12883 PPS control (preformed): drug-free pre-powerstroke 9I8P "
                 "(2.60 A X-ray, MgADP.VO4) -> Mavacamten (XB2)-bound 9GZ2 (2.90 A Cryo-EM, exact <=4.5 A contacts, "
-                "pocket_rmsd=1.812 A)."
+                f"pocket_rmsd={rmsd_9i8p} A)."
             ),
             notes=(
                 f"Live RCSB verification: {rcsb_summary}. Exact 9GZ2 XB2 <=4.5 A contacts ({len(xb2_9gz2_holo)}): "
@@ -4101,7 +4102,7 @@ def build_tier3_manifest(
 
     manifest = TierManifest(
         tier="tier3_challenge",
-        version="1.0",
+        version=version,
         created_utc=timestamp,
         n_entries=len(entries),
         entries=entries,
@@ -4194,7 +4195,7 @@ def _to_primary_benchmark_entry(it: dict[str, Any], tier_name: str) -> Benchmark
     else:
         arch = "compact_globular"
     method_tag = "Cryo-EM" if it.get("is_cryoem") else "X-ray"
-    res_tier = "R2" if (it.get("is_cryoem") and (it["apo_resolution_A"] or 0.0) > 3.5) else "R1"
+    res_tier = "R1"
     src_tag = it.get("source_db", "ASD2023")
     extra_caveat = f" {it['holo_resolution_caveat']}" if it.get("holo_resolution_caveat") else ""
     return BenchmarkEntry(
@@ -4340,82 +4341,83 @@ def _enforce_candidate_gates(
         return False, f"G-E5_SIZE({n_res_actual}>{MAX_ASSEMBLY_RESIDUES})"
     cand["n_residues_apo"] = n_res_actual
 
-    # G-E1B..G-E4B root-cause gates (unified symmetrically with --dry-run; zero split-brain!)
-    if apo_meta is not None:
-        holo_ortho_ov = _check_holo_catalytic_ligand_in_ortho(
-            apo_path,
-            list(cand["apo_chains"]),
-            apo_atoms,
-            holo_path,
-            list(cand.get("holo_chains") or []),
-            cand["allosteric_ligand_comp"],
-            list(cand["orthosteric_residues"]),
-        )
-        ok_1b, r_1b = check_peer_reviewed_and_non_catalytic(
-            apo_meta,
-            holo_meta,
-            ortho_meta=ortho_meta,
-            require_ortho_peer_reviewed=ortho_pdb_id is not None,
-            allo_keys=list(cand["allosteric_residues"]),
-            allo_lig_comp=cand["allosteric_ligand_comp"],
-            uniprot_active_site_nums=set(up_info.get("active_site_nums") or ()),
-            mcsa_catalytic_nums=set(cand.get("catalytic_seq_nums") or ()),
-            holo_ortho_lig_overlap=holo_ortho_ov,
-            require_holo=True,
-        )
-        if not ok_1b:
-            return False, r_1b
+    # G-E1B..G-E4B root-cause gates (unified symmetrically with --dry-run; fail-closed on missing RCSB metadata)
+    if apo_meta is None:
+        return False, "G-E1B_MISSING_RCSB_META"
+    holo_ortho_ov = _check_holo_catalytic_ligand_in_ortho(
+        apo_path,
+        list(cand["apo_chains"]),
+        apo_atoms,
+        holo_path,
+        list(cand.get("holo_chains") or []),
+        cand["allosteric_ligand_comp"],
+        list(cand["orthosteric_residues"]),
+    )
+    ok_1b, r_1b = check_peer_reviewed_and_non_catalytic(
+        apo_meta,
+        holo_meta,
+        ortho_meta=ortho_meta,
+        require_ortho_peer_reviewed=ortho_pdb_id is not None,
+        allo_keys=list(cand["allosteric_residues"]),
+        allo_lig_comp=cand["allosteric_ligand_comp"],
+        uniprot_active_site_nums=set(up_info.get("active_site_nums") or ()),
+        mcsa_catalytic_nums=set(cand.get("catalytic_seq_nums") or ()),
+        holo_ortho_lig_overlap=holo_ortho_ov,
+        require_holo=True,
+    )
+    if not ok_1b:
+        return False, r_1b
 
-        apo_au_cif: Path | None = apo_path
-        if apo_path.name.endswith("_asm1.cif"):
-            cand_au = apo_path.with_name(apo_path.name.replace("_asm1.cif", ".cif"))
-            if cand_au.exists():
-                apo_au_cif = cand_au
-            else:
-                apo_au_cif = None
-                for sd in (struct_dir, *search_dirs):
-                    p = sd / f"pdb_0000{str(cand['apo_pdb']).lower()}.cif"
-                    if p.exists():
-                        apo_au_cif = p
-                        break
+    apo_au_cif: Path | None = apo_path
+    if apo_path.name.endswith("_asm1.cif"):
+        cand_au = apo_path.with_name(apo_path.name.replace("_asm1.cif", ".cif"))
+        if cand_au.exists():
+            apo_au_cif = cand_au
+        else:
+            apo_au_cif = None
+            for sd in (struct_dir, *search_dirs):
+                p = sd / f"pdb_0000{str(cand['apo_pdb']).lower()}.cif"
+                if p.exists():
+                    apo_au_cif = p
+                    break
 
-        ok_2b, r_2b = check_wt_apo_and_ligand_free_chains(
-            apo_meta,
-            apo_atoms,
-            list(cand["apo_chains"]),
-            cand["uniprot_id"],
-            list(cand["allosteric_residues"]),
-            apo_au_cif=apo_au_cif,
-            apo_hetatms=apo_parsed["hetatms"],
-            apo_covale_links=apo_parsed.get("covale_het_links"),
-            uniprot_sequence=str(up_info.get("sequence") or ""),
-            uniprot_description=str(up_info.get("protein_description") or ""),
-            max_internal_mutations=1,
-            is_rigid_negative=False,
-        )
-        if not ok_2b:
-            return False, r_2b
+    ok_2b, r_2b = check_wt_apo_and_ligand_free_chains(
+        apo_meta,
+        apo_atoms,
+        list(cand["apo_chains"]),
+        cand["uniprot_id"],
+        list(cand["allosteric_residues"]),
+        apo_au_cif=apo_au_cif,
+        apo_hetatms=apo_parsed["hetatms"],
+        apo_covale_links=apo_parsed.get("covale_het_links"),
+        uniprot_sequence=str(up_info.get("sequence") or ""),
+        uniprot_description=str(up_info.get("protein_description") or ""),
+        max_internal_mutations=1,
+        is_rigid_negative=False,
+    )
+    if not ok_2b:
+        return False, r_2b
 
-        obs_nums = [p[1] for k in apo_atoms if (p := _parse_res_key(k)) is not None]
-        obs_rng = (min(obs_nums), max(obs_nums)) if obs_nums else None
-        ok_3b, r_3b = check_soluble_domain_tm_zero(
-            list(up_info.get("tm_spans") or ()),
-            apo_meta,
-            cand["uniprot_id"],
-            obs_res_range=obs_rng,
-        )
-        if not ok_3b:
-            return False, r_3b
+    obs_nums = [p[1] for k in apo_atoms if (p := _parse_res_key(k)) is not None]
+    obs_rng = (min(obs_nums), max(obs_nums)) if obs_nums else None
+    ok_3b, r_3b = check_soluble_domain_tm_zero(
+        list(up_info.get("tm_spans") or ()),
+        apo_meta,
+        cand["uniprot_id"],
+        obs_res_range=obs_rng,
+    )
+    if not ok_3b:
+        return False, r_3b
 
-        ok_4b, r_4b = check_stoichiometry_parity_and_asm1(
-            apo_meta,
-            list(cand["apo_chains"]),
-            holo_meta=holo_meta,
-            holo_chains=list(cand.get("holo_chains") or []),
-            is_rigid_negative=False,
-        )
-        if not ok_4b:
-            return False, r_4b
+    ok_4b, r_4b = check_stoichiometry_parity_and_asm1(
+        apo_meta,
+        list(cand["apo_chains"]),
+        holo_meta=holo_meta,
+        holo_chains=list(cand.get("holo_chains") or []),
+        is_rigid_negative=False,
+    )
+    if not ok_4b:
+        return False, r_4b
 
     # G-E2 strict zero-cosolvent & zero-nucleic-acid cleanliness (<= 4.5 A)
     ge2_hits = check_apo_pocket_cleanliness(
@@ -4523,6 +4525,7 @@ def build_manifests(
         tier3_manifest, myosin_rcsb = build_tier3_manifest(
             now_utc=now_utc,
             struct_dir=struct_dir,
+            allow_download=allow_download,
             skip_rcsb_myosin_check=skip_rcsb_myosin_check,
         )
 
@@ -5230,18 +5233,24 @@ def run_dry_run(
     m_t2 = load_manifest(bench_dir / "tier2_holdout.json")
     m_t3 = load_manifest(bench_dir / "tier3_challenge.json")
     m_aux = load_manifest(bench_dir / "aux_rigid_negatives.json")
+    kin_path = bench_dir / "aux_kinase_allostery.json"
+    m_kin: TierManifest | None = load_manifest(kin_path) if kin_path.exists() else None
+
+    baseline_audit_manifests = [m_t1, m_t2, m_aux]
+    if m_kin is not None:
+        baseline_audit_manifests.append(m_kin)
 
     all_pdbs = sorted(
         {
             p.upper()
-            for m in (m_t1, m_t2, m_aux)
+            for m in baseline_audit_manifests
             for e in m.entries
             for p in (e.apo_pdb, e.holo_pdb, extract_ortho_pdb_from_notes(e.notes))
             if p
         }
     )
     all_uniprots = sorted(
-        {e.uniprot_id for m in (m_t1, m_t2, m_aux) for e in m.entries if e.uniprot_id and "/" not in e.uniprot_id}
+        {e.uniprot_id for m in baseline_audit_manifests for e in m.entries if e.uniprot_id and "/" not in e.uniprot_id}
     )
     rcsb_meta = fetch_rcsb_entry_metadata(all_pdbs)
     up_annots = fetch_uniprot_domain_annotations(all_uniprots)
@@ -5296,6 +5305,7 @@ def run_dry_run(
     t1_sum = _summarize_tier(m_t1, blind=False, is_rigid=False)
     t2_sum = _summarize_tier(m_t2, blind=True, is_rigid=False)
     aux_sum = _summarize_tier(m_aux, blind=False, is_rigid=True)
+    kin_sum = _summarize_tier(m_kin, blind=False, is_rigid=False, is_kinase=True) if m_kin is not None else None
     within = audit_within_tier_redundancy(
         {"tier1_dev": m_t1, "tier2_holdout": m_t2, "aux_rigid_negatives": m_aux},
         base_dir=REPO_ROOT,
@@ -5313,6 +5323,8 @@ def run_dry_run(
         "rigid_resolution_matching": res_diag,
         "tier3_challenge_n": m_t3.n_entries,
     }
+    if kin_sum is not None:
+        summary["aux_kinase_allostery"] = kin_sum
 
     print("=== --dry-run SYMMETRIC BLIND ROOT-CAUSE GATE AUDIT (G-E1B..G-E5B) ===")
     print("LOCKED MANIFESTS UNMODIFIED (read-only dry run).")
@@ -5339,6 +5351,15 @@ def run_dry_run(
     print(f"    gate_counts    : {aux_sum['pruned_by_gate_counts']}")
     for tid, fcs in sorted(aux_sum.get("failed_entries", {}).items()):
         print(f"    FAIL {tid:22s}: {fcs}")
+    if kin_sum is not None:
+        print(
+            f"  aux_kinase_allost: retained={kin_sum['retained_count']}/{kin_sum['initial_n']} "
+            f"(pruned={kin_sum['pruned_count']}, cry={kin_sum['retained_cryptic_count']}, "
+            f"oligo={kin_sum['retained_oligomeric_pct']}%, med_aa={kin_sum['retained_median_aa']})"
+        )
+        print(f"    gate_counts    : {kin_sum['pruned_by_gate_counts']}")
+        for tid, fcs in sorted(kin_sum.get("failed_entries", {}).items()):
+            print(f"    FAIL {tid:22s}: {fcs}")
     print(f"  within-tier audit: passed={within['passed']} (n_violations={within['n_violations']})")
     for tn, td in within["per_tier"].items():
         print(
@@ -5385,6 +5406,11 @@ def run_dry_run(
         sim_t1 = _summarize_tier(sim_manifests["tier1_dev"], blind=False, is_rigid=False)
         sim_t2 = _summarize_tier(sim_manifests["tier2_holdout"], blind=True, is_rigid=False)
         sim_aux = _summarize_tier(sim_manifests["aux_rigid_negatives"], blind=False, is_rigid=True)
+        sim_kin = (
+            _summarize_tier(sim_manifests["aux_kinase_allostery"], blind=False, is_rigid=False, is_kinase=True)
+            if "aux_kinase_allostery" in sim_manifests
+            else None
+        )
         core_four = {
             k: sim_manifests[k] for k in ("tier1_dev", "tier2_holdout", "tier3_challenge", "aux_rigid_negatives")
         }
@@ -5399,7 +5425,7 @@ def run_dry_run(
         sim_ok_res, sim_res_diag = check_rigid_panel_resolution_matching(
             sim_manifests["tier1_dev"].entries, sim_manifests["aux_rigid_negatives"].entries
         )
-        summary["simulated_plan"] = {
+        sim_plan_summary: dict[str, Any] = {
             "tier1_dev": sim_t1,
             "tier2_holdout_aggregate_only": sim_t2,
             "aux_rigid_negatives": sim_aux,
@@ -5413,6 +5439,9 @@ def run_dry_run(
                 "passed": audit["passed"],
             },
         }
+        if sim_kin is not None:
+            sim_plan_summary["aux_kinase_allostery"] = sim_kin
+        summary["simulated_plan"] = sim_plan_summary
         print("\n=== --dry-run SIMULATED PLAN VERIFICATION ===")
         print(
             f"  v{MANIFEST_VERSION} tier1_dev     : pass={sim_t1['retained_count']}/{sim_t1['initial_n']} "
@@ -5437,6 +5466,15 @@ def run_dry_run(
         )
         for tid, fcs in sorted(sim_aux.get("failed_entries", {}).items()):
             print(f"    SIM_FAIL {tid:22s}: {fcs}")
+        if sim_kin is not None:
+            print(
+                f"  v{MANIFEST_VERSION} aux_kinase    : pass={sim_kin['retained_count']}/{sim_kin['initial_n']} "
+                f"(cry={sim_kin['retained_cryptic_count']} [{sim_kin['retained_cryptic_pct']}%], "
+                f"oligo={sim_kin['retained_oligomeric_count']} [{sim_kin['retained_oligomeric_pct']}%], "
+                f"med_aa={sim_kin['retained_median_aa']})"
+            )
+            for tid, fcs in sorted(sim_kin.get("failed_entries", {}).items()):
+                print(f"    SIM_FAIL {tid:22s}: {fcs}")
         print(
             f"  v{MANIFEST_VERSION} cross-tier    : pairs={audit['n_pairs_checked']}, violations={audit['n_violations']}, "
             f"max_seq_id={audit['max_seq_id']}, max_tm_score={audit['max_tm_score']}, passed={audit['passed']}"
@@ -5532,6 +5570,10 @@ def lock_plan(
 
     manifests: dict[str, TierManifest] = {}
     for tname in tier_order:
+        if tname == "tier2_holdout" and existing_t2_raw is not None:
+            # Audit the exact on-disk tier2_holdout.json bytes that will be written verbatim
+            manifests[tname] = load_manifest(t2_path)
+            continue
         raw_m = TierManifest.model_validate(plan[tname])
         norm_entries: list[BenchmarkEntry] = []
         for e in raw_m.entries:
@@ -5588,18 +5630,18 @@ def lock_plan(
                 if not blind:
                     print(f"LOCK_ABORT {tname} {e.target_id}: {fails}", file=sys.stderr)
         if n_fail > 0:
-            raise AssertionError(
+            raise RuntimeError(
                 f"Refusing to lock {tname}: {n_fail} entries failed unified v{MANIFEST_VERSION} gates ({fail_codes_agg})"
             )
         if is_rigid:
             ok_5b, diag_5b = check_rigid_panel_size_matching(manifests[tname].entries)
             if not ok_5b:
-                raise AssertionError(f"Refusing to lock aux_rigid_negatives: G-E5B size failed ({diag_5b})")
+                raise RuntimeError(f"Refusing to lock aux_rigid_negatives: G-E5B size failed ({diag_5b})")
             ok_res, diag_res = check_rigid_panel_resolution_matching(
                 manifests["tier1_dev"].entries, manifests[tname].entries
             )
             if not ok_res:
-                raise AssertionError(
+                raise RuntimeError(
                     f"Refusing to lock aux_rigid_negatives: resolution confounder gate failed ({diag_res})"
                 )
 
@@ -5609,7 +5651,7 @@ def lock_plan(
         core_four, max_seq_id=0.30, max_tm_score=0.50, base_dir=REPO_ROOT, max_workers=max_workers
     )
     if audit["n_violations"] != 0 or not audit["passed"]:
-        raise AssertionError(
+        raise RuntimeError(
             f"Refusing to lock v{MANIFEST_VERSION}: cross-tier leakage audit failed (n_violations={audit['n_violations']})"
         )
     audit["max_seq_id_pair"] = _redact_holdout_pair(audit.get("max_seq_id_pair"))
@@ -5625,7 +5667,7 @@ def lock_plan(
         max_workers=max_workers,
     )
     if within["n_violations"] != 0 or not within["passed"]:
-        raise AssertionError(
+        raise RuntimeError(
             f"Refusing to lock v{MANIFEST_VERSION}: within-tier redundancy audit failed (n_violations={within['n_violations']})"
         )
     audit["within_tier_redundancy"] = within
@@ -5643,9 +5685,9 @@ def lock_plan(
         kin_u = {e.uniprot_id for e in m_kin.entries}
         t3_u = {u.strip() for e in m_t3.entries for u in e.uniprot_id.split("/") if u.strip()}
         if kin_u & t3_u:
-            raise AssertionError(f"Refusing to lock aux_kinase_allostery: Tier 3 UniProt overlap ({kin_u & t3_u})")
+            raise RuntimeError(f"Refusing to lock aux_kinase_allostery: Tier 3 UniProt overlap ({kin_u & t3_u})")
         if len(kin_u) != len(m_kin.entries):
-            raise AssertionError("Refusing to lock aux_kinase_allostery: duplicate UniProt IDs within kinase panel.")
+            raise RuntimeError("Refusing to lock aux_kinase_allostery: duplicate UniProt IDs within kinase panel.")
         kin_iso = parallel_audit_cross_tier_leakage(
             {
                 "tier1_dev": manifests["tier1_dev"],
@@ -5665,7 +5707,7 @@ def lock_plan(
             if v["tier_a"] == "aux_kinase_allostery" or v["tier_b"] == "aux_kinase_allostery"
         ]
         if kin_viols:
-            raise AssertionError(
+            raise RuntimeError(
                 f"Refusing to lock aux_kinase_allostery: {len(kin_viols)} seq/TM overlaps vs primary/rigid tiers!"
             )
         audit["per_tier_counts"]["aux_kinase_allostery"] = m_kin.n_entries
@@ -5872,7 +5914,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.candidate_pool is None:
-        print("Error: --candidate-pool is required unless --dry-run is set.", file=sys.stderr)
+        print("Error: --candidate-pool is required unless --dry-run or --lock-plan is set.", file=sys.stderr)
         return 2
     out_dir = args.output_dir.resolve()
     if out_dir == BENCH_DIR.resolve() and not args.write_locked:

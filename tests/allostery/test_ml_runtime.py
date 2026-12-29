@@ -6,6 +6,7 @@ import ast
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -19,12 +20,10 @@ from allostery._ml_runtime import (
     extract_canonical_chain_sequences,
     get_leakage_clean_targets,
     get_model_checkpoint_sha256,
-    get_strict_l0_clean_targets,
     get_tier1_leakage_clean_targets,
     get_tier1_strict_l0_clean_targets,
     get_verified_checkpoint_sha256,
     load_ml_manifest,
-    measure_raw_vs_canonical_se3_drift,
     ml_cache_env,
     ml_env_python,
     ml_tool_path,
@@ -142,8 +141,6 @@ def test_provenance_catalog_integrity_and_defensive_copies() -> None:
 
     learned_names = {name for name, cls in get_solvers(include_sanity=False).items() if cls().metadata.uses_external_ml}
     assert len(learned_names) >= 1
-    assert "vnegnn" not in TIER1_LEAKAGE_CLEAN_TARGETS
-    assert "vnegnn" not in TIER1_STRICT_L0_CLEAN_TARGETS
     assert set(TIER1_LEAKAGE_CLEAN_TARGETS) == learned_names
     assert set(TIER1_STRICT_L0_CLEAN_TARGETS) == learned_names
     assert set(VERIFIED_CHECKPOINT_SHA256) == learned_names
@@ -154,10 +151,11 @@ def test_provenance_catalog_integrity_and_defensive_copies() -> None:
     assert len(valid_v13_ids) >= 1
 
     pruned_legacy_ids = {"1B4A_1B4B_ARG", "7DE1_7UXZ_GKP"}
+    strict_l0_map = get_tier1_strict_l0_clean_targets()
 
     for key in sorted(learned_names):
         l23_list = get_leakage_clean_targets(key) or []
-        l0_list = get_strict_l0_clean_targets(key) or []
+        l0_list = list(strict_l0_map.get(key, ()))
         assert len(l23_list) >= 1, f"{key}: empty L2/L3 clean target list"
         assert len(l0_list) >= 1, f"{key}: empty Strict-L0 clean target list"
         assert l23_list == sorted(set(l23_list)), f"{key}: L2/L3 list not sorted/unique"
@@ -211,7 +209,10 @@ def test_three_to_one_and_canonical_chain_sequences(
 
 def test_measure_raw_vs_canonical_se3_drift(
     make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+    measure_raw_vs_canonical_se3_drift: Callable[..., dict[str, Any]],
 ) -> None:
+    assert "get_strict_l0_clean_targets" not in _ml_runtime.__all__
+    assert "measure_raw_vs_canonical_se3_drift" not in _ml_runtime.__all__
     struct, _ = make_synthetic_structure(n_residues=8)
 
     def _coord_sensitive(s: CleanedStructure) -> np.ndarray:

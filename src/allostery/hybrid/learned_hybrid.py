@@ -1,6 +1,6 @@
 """Learned Hybrid Allosteric & Binding-Site Discovery Solvers.
 
-Implements five active learned-hybrid baselines under ``evalpipe 0.6.0``
+Implements five active learned-hybrid baselines under ``evalpipe 0.6.1``
 (``paradigm="hybrid_prior"``, ``taxonomy_group="hybrid"``) spanning subtypes
 ``H-CM``, ``H-CD``, ``H-MD``, and ``H-CMD``:
 
@@ -1717,7 +1717,7 @@ class DeepPocketSolver:
                 env_bin = str(self._native_python.parent)
                 orig_path = os.environ.get("PATH", "")
                 extra_env: dict[str, str] = {
-                    "PATH": f"{env_bin}:{orig_path}" if orig_path else env_bin,
+                    "PATH": f"{env_bin}{os.pathsep}{orig_path}" if orig_path else env_bin,
                     "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
                     "WANDB_MODE": "disabled",
                 }
@@ -2253,7 +2253,7 @@ class MEFAlloSiteSolver:
             if self._native_python.exists():
                 env_bin = str(self._native_python.parent)
                 orig_path = os.environ.get("PATH", "")
-                extra_env = {"PATH": f"{env_bin}:{orig_path}" if orig_path else env_bin}
+                extra_env = {"PATH": f"{env_bin}{os.pathsep}{orig_path}" if orig_path else env_bin}
                 effective_timeout = resolve_solver_timeout_sec(self._timeout_sec)
                 proc = subprocess.run(
                     [

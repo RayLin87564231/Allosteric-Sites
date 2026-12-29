@@ -1,6 +1,6 @@
 # Contributing to Allosteric Sites
 
-Thank you for contributing! **Allosteric Sites** (`v1.0.0`) serves both as a **plug-and-play blind evaluation platform (`src/evalpipe/`, `evalpipe 0.6.0` / `Protocol v3.5`)** for external collaborators and as a **collaborative 5-paradigm research workspace (`src/allostery/`, `experiments/`, `docs/`)** for advancing allosteric site discovery.
+Thank you for contributing! **Allosteric Sites** (`v1.0.0`) serves both as a **plug-and-play blind evaluation platform (`src/evalpipe/`, `evalpipe 0.6.1` / `Protocol v3.5`)** for external collaborators and as a **collaborative 5-paradigm research workspace (`src/allostery/`, `experiments/`, `docs/`)** for advancing allosteric site discovery.
 
 ---
 
@@ -91,5 +91,5 @@ Every PR must pass `make check-ci`, running `ruff check`, `ruff format --check`,
 - [submissions/README.md](submissions/README.md) — 3-step solver quickstart, `evalpipe` CLI reference, and Track A/B/C contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Package layout, AST isolation, 10-Factor Policy-as-Code rules, and Git boundaries.
 - [docs/adr/README.md](docs/adr/README.md) — Architecture Decision Records (`ADR-0001`–`ADR-0005`).
-- [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md) — Locked `evalpipe 0.6.0` (`Protocol v3.5`) specification.
+- [docs/protocol/evaluation_protocol.md](docs/protocol/evaluation_protocol.md) — Locked `evalpipe 0.6.1` (`Protocol v3.5`) specification.
 - [experiments/README.md](experiments/README.md) & [experiments/research/README.md](experiments/research/README.md) — Certified `v1.3` ceilings and Stage 2+ exploratory workspace.

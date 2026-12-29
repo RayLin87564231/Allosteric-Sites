@@ -182,7 +182,7 @@ def test_dynamic_quantum_and_ablation_registration_slots() -> None:
                     "n_qubits": 4,
                     "n_1q_gates": 64,
                     "n_2q_gates": 96,
-                    "depth_2q": 32,
+                    "depth_2q": 48,
                     "gate_basis": "rz_sx_cx",
                     "f_est": 0.85,
                 },

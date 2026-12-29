@@ -15,7 +15,7 @@ canonical ``AllostericSolver`` contract:
    faithfully per upstream ``filter_non_atomic_subunits``.
 3. ``GrASPSolver`` (``grasp``): GATv2 surface-graph ligandability predictor (Smith et
    al., *J. Chem. Inf. Model.* 2024) running in ``.tools/envs/ml_torch`` with
-   ``train_full/.../cv_0/epoch_49`` and compiled ``arm64`` Cython distance kernel,
+   ``train_full/.../cv_0/epoch_49`` and compiled Cython distance kernel,
    mapping surface-atom binding probabilities to per-residue scores via max over
    residue heavy atoms (buried atoms = 0.0 per upstream ``color_pdb.py``). Requires
    all-atom heavy coordinates (R1/R2).
@@ -1449,21 +1449,20 @@ import torch.utils.file_baton as _fb
 if not hasattr(_ce, "FileBaton"):
     _ce.FileBaton = _fb.FileBaton
 
-# Mechanical shim for Apple Clang on macOS arm64: strip unsupported -fopenmp from torchdrug JIT flags
-_orig_ce_load = _ce.load
+# Mechanical shim for Apple Clang on macOS: strip unsupported -fopenmp from torchdrug JIT flags
+if sys.platform == "darwin":
+    _orig_ce_load = _ce.load
 
+    def _compat_ce_load(*args, **kwargs):
+        if "extra_cflags" in kwargs and kwargs["extra_cflags"]:
+            kwargs["extra_cflags"] = [f for f in kwargs["extra_cflags"] if f != "-fopenmp"]
+        elif len(args) >= 3 and args[2]:
+            args = list(args)
+            args[2] = [f for f in args[2] if f != "-fopenmp"]
+            args = tuple(args)
+        return _orig_ce_load(*args, **kwargs)
 
-def _compat_ce_load(*args, **kwargs):
-    if "extra_cflags" in kwargs and kwargs["extra_cflags"]:
-        kwargs["extra_cflags"] = [f for f in kwargs["extra_cflags"] if f != "-fopenmp"]
-    elif len(args) >= 3 and args[2]:
-        args = list(args)
-        args[2] = [f for f in args[2] if f != "-fopenmp"]
-        args = tuple(args)
-    return _orig_ce_load(*args, **kwargs)
-
-
-_ce.load = _compat_ce_load
+    _ce.load = _compat_ce_load
 
 import rdkit.Chem.Draw as _rdraw
 if not hasattr(_rdraw, "mplCanvas"):
@@ -1801,7 +1800,6 @@ __all__ = [
     "aggregate_grasp_surface_probs_to_residues",
     "build_pocketminer_backbone_tensors",
     "build_unisite3d_radius_graph_edges",
-    "canonical_residue_order",
     "extract_pesto_ligand_scores",
     "group_chains_for_vnegnn",
 ]

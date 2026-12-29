@@ -458,7 +458,7 @@ class P2RankSolver:
         jh = _resolve_p2rank_java_home(self._java_home)
         base_env = ml_cache_env()
         base_env["JAVA_HOME"] = str(jh)
-        base_env["PATH"] = f"{jh / 'bin'}:{base_env.get('PATH', '')}"
+        base_env["PATH"] = f"{jh / 'bin'}{os.pathsep}{base_env.get('PATH', '')}"
 
         with tempfile.TemporaryDirectory(prefix="p2rank_") as tmpdir:
             tmp_path = Path(tmpdir)

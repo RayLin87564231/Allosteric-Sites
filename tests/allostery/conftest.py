@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from allostery._shared import REPO_ROOT, apply_se3_permutation
+from allostery.interface import SolverOutput
 from evalpipe.hygiene import (
     CleanedStructure,
     GraphBundle,
@@ -295,6 +296,53 @@ def _se3_permute_with_graph(
     return xform_struct, xform_graph, inv_perm
 
 
+def _extract_aligned_scores(
+    structure: CleanedStructure,
+    result: SolverOutput | Sequence[float] | np.ndarray,
+) -> np.ndarray:
+    """Normalize a callable's return value (``SolverOutput`` or array) to ``float64`` scores."""
+    if isinstance(result, SolverOutput):
+        expected_keys = [r.key for r in structure.residues]
+        if result.residue_keys == expected_keys:
+            return np.asarray(result.residue_scores, dtype=np.float64)
+        key_to_idx = {k: i for i, k in enumerate(result.residue_keys)}
+        return np.asarray(
+            [result.residue_scores[key_to_idx[k]] for k in expected_keys],
+            dtype=np.float64,
+        )
+    return np.asarray(result, dtype=np.float64).ravel()
+
+
+def _measure_raw_vs_canonical_se3_drift(
+    raw_fn: Callable[[CleanedStructure], SolverOutput | Sequence[float] | np.ndarray],
+    canonical_fn: Callable[[CleanedStructure], SolverOutput | Sequence[float] | np.ndarray],
+    structure: CleanedStructure,
+    *,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Measure both raw native and canonicalized SE(3)+permutation max score drift for Day-1 fidelity."""
+    xform_struct, _perm, inv_perm = apply_se3_permutation(structure, seed=seed)
+
+    raw_orig = _extract_aligned_scores(structure, raw_fn(structure))
+    raw_xform = _extract_aligned_scores(xform_struct, raw_fn(xform_struct))[inv_perm]
+    raw_drift = float(np.max(np.abs(raw_xform - raw_orig))) if raw_orig.size > 0 else 0.0
+
+    canon_orig = _extract_aligned_scores(structure, canonical_fn(structure))
+    canon_xform = _extract_aligned_scores(xform_struct, canonical_fn(xform_struct))[inv_perm]
+    canon_drift = float(np.max(np.abs(canon_xform - canon_orig))) if canon_orig.size > 0 else 0.0
+
+    orig_diff = float(np.max(np.abs(canon_orig - raw_orig))) if raw_orig.size > 0 else 0.0
+    return {
+        "pdb_id": structure.pdb_id,
+        "seed": int(seed),
+        "raw_native_se3_drift": raw_drift,
+        "canonicalized_se3_drift": canon_drift,
+        "raw_passed": bool(math.isfinite(raw_drift) and raw_drift <= 1e-6),
+        "canonical_passed": bool(math.isfinite(canon_drift) and canon_drift <= 1e-6),
+        "raw_vs_canonical_orig_diff": orig_diff,
+    }
+
+
 def _assert_se3_invariance(
     solver: Any,
     struct: CleanedStructure,
@@ -366,6 +414,11 @@ def se3_permute() -> Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarr
 @pytest.fixture
 def assert_se3_invariance() -> Callable[..., np.ndarray]:
     return _assert_se3_invariance
+
+
+@pytest.fixture
+def measure_raw_vs_canonical_se3_drift() -> Callable[..., dict[str, Any]]:
+    return _measure_raw_vs_canonical_se3_drift
 
 
 @pytest.fixture(scope="session")

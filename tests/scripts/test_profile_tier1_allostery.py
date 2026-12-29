@@ -152,11 +152,31 @@ def test_unpaired_strata_comparison_filters_nonfinite_and_bool_values() -> None:
     assert math.isfinite(float(res["m_const"]["bh_fdr_q"]))
 
 
-def test_cli_parser_help_and_defaults() -> None:
+def test_cli_parser_help_and_defaults(capsys: pytest.CaptureFixture[str]) -> None:
     parser = pta.build_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--help"])
+    assert exc.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--output" in help_out
+    assert "--offline" in help_out
+
     args = parser.parse_args([])
     assert args.output == pta.OUTPUT_JSON
     assert args.offline is False
+
+
+def test_kirchhoff_empty_orthosteric_yields_finite_zero_sp_dist() -> None:
+    w = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.float64)
+    eps = np.array([[0.0, -1.0], [-1.0, 0.0]], dtype=np.float64)
+    struct = SimpleNamespace(
+        residues=[SimpleNamespace(key="A:1"), SimpleNamespace(key="A:2")],
+        ca_dmat=np.array([[0.0, 3.8], [3.8, 0.0]], dtype=np.float64),
+    )
+    gb = SimpleNamespace(weight_matrix=w, eps_matrix=eps)
+    out = pta._compute_kirchhoff_and_coupling(struct, gb, gb, gb, ortho_indices=[])  # type: ignore[arg-type]
+    assert np.all(np.isfinite(out["shortest_path_ortho"]))
+    assert np.all(out["shortest_path_ortho"] == 0.0)
 
 
 def test_committed_atlas_schema_v13_and_all_r1() -> None:

@@ -212,8 +212,12 @@ def _download_asset(client: httpx.Client, asset: StructureAsset, dest: Path) -> 
     response.raise_for_status()
     content = gzip.decompress(response.content) if asset.is_gzipped else response.content
     tmp_path = dest.with_suffix(dest.suffix + ".tmp")
-    tmp_path.write_bytes(content)
-    tmp_path.replace(dest)
+    try:
+        tmp_path.write_bytes(content)
+        tmp_path.replace(dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _is_valid_timeout(timeout_sec: float) -> bool:
@@ -236,6 +240,12 @@ def run(
     if not _is_valid_timeout(timeout_sec):
         print(
             f"Error: --timeout must be finite and > 0 (got {timeout_sec!r}).",
+            file=sys.stderr,
+        )
+        return 2
+    if check_only and prune and not dry_run:
+        print(
+            "Error: --check-only cannot be combined with --prune without --dry-run.",
             file=sys.stderr,
         )
         return 2

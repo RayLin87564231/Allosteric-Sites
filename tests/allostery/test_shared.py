@@ -16,34 +16,29 @@ from allostery._shared import (
     DEFAULT_SOLVER_TIMEOUT_SEC,
     PRODY_COMPAT_SHIM,
     PRODY_EIGH_SHIM,
-    REPO_ROOT,
     RNUM_ICODE_RE,
     apply_se3_permutation,
+    biophys_python_path,
     build_pdb_residue_lookup,
     canonical_permutation,
     canonical_residue_order,
     canonicalize_se3_structure,
-    degrade_structure_to_r3,
     is_ca_only_structure,
     make_docker_container_name,
     parse_fpocket_pocket_atom_residues,
-    quantum_python_path,
     remap_pdb_chain_ids,
     resolve_orthosteric_indices,
     resolve_remote_config,
     resolve_solver_timeout_sec,
     run_docker_worker,
     run_fpocket,
-    structure_coord_hash,
     tools_root,
     write_cleaned_pdb,
-    write_sequential_cleaned_pdb,
 )
 from evalpipe.hygiene import (
     CleanedStructure,
     GraphBundle,
     build_structural_graph,
-    load_and_clean_structure,
 )
 from evalpipe.models import ResidueInfo, ResolutionTier
 
@@ -65,7 +60,7 @@ def test_resolve_remote_config_and_tools_root(
     monkeypatch.setenv("ALLOSTERY_TOOLS_DIR", str(custom_tools))
     assert tools_root() == custom_tools
     assert resolve_remote_config().root == custom_tools
-    assert quantum_python_path() == custom_tools / "envs" / "quantum" / "bin" / "python"
+    assert biophys_python_path() == custom_tools / "envs" / "biophys" / "bin" / "python"
 
     custom_remote = tmp_path / "remote_root"
     monkeypatch.setenv("ALLOSTERY_REMOTE_HOST", "gpu-node.example")
@@ -130,11 +125,13 @@ def test_unified_pdb_writer_modes_and_lookup(
 
     # 2. Sequential collision-free mode (including preserve_order=True support)
     pdb_seq = tmp_path / "seq.pdb"
-    rmap_seq = write_sequential_cleaned_pdb(struct, pdb_seq, ter_on_breaks=False)
+    rmap_seq = write_cleaned_pdb(struct, pdb_seq, sequential_resseq=True, ter_on_breaks=False)
     assert all(entry["icode"] == "" for entry in rmap_seq)
     assert len({(entry["pdb_chain"], entry["resseq"]) for entry in rmap_seq}) == 6
     pdb_seq_raw = tmp_path / "seq_raw.pdb"
-    rmap_seq_raw = write_sequential_cleaned_pdb(struct, pdb_seq_raw, ter_on_breaks=False, preserve_order=True)
+    rmap_seq_raw = write_cleaned_pdb(
+        struct, pdb_seq_raw, sequential_resseq=True, ter_on_breaks=False, preserve_order=True
+    )
     assert [entry["idx"] for entry in rmap_seq_raw] == list(range(len(struct.residues)))
 
     # 3. Raw order mode + chain filter with forced chain ID
@@ -158,13 +155,12 @@ def test_unified_pdb_writer_modes_and_lookup(
     assert len(set(cmap.values())) == 3
 
 
-def test_canonicalize_se3_c4_degenerate_pca_and_hash(
+def test_canonicalize_se3_c4_degenerate_pca(
     tmp_path: Path,
     make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     struct, _ = make_synthetic_structure(n_residues=10, chain_id="AAA")
     xform, _, _ = apply_se3_permutation(struct, seed=77)
-    assert structure_coord_hash(struct) == structure_coord_hash(xform)
 
     p1 = tmp_path / "p1.pdb"
     p2 = tmp_path / "p2.pdb"
@@ -225,9 +221,14 @@ def test_canonicalize_se3_c4_degenerate_pca_and_hash(
     c1 = canonicalize_se3_structure(rot_struct)
     assert float(np.max(np.abs(c1.ca_coords[inv_perm] - c0.ca_coords))) <= 1e-10
 
-    r3_s, r3_g = degrade_structure_to_r3(struct)
-    assert r3_s.resolution_tier == ResolutionTier.R3
-    assert r3_g.n_residues == len(struct.residues)
+    for removed_symbol in (
+        "degrade_structure_to_r3",
+        "quantum_python_path",
+        "structure_coord_hash",
+        "write_sequential_cleaned_pdb",
+    ):
+        assert removed_symbol not in _shared.__all__
+        assert not hasattr(_shared, removed_symbol)
 
 
 def test_prody_shims_fpocket_and_docker_helpers(
@@ -327,21 +328,9 @@ def _make_geom_structure(
     )
 
 
-def test_structure_coord_hash_cliff_free_and_planar_invariance() -> None:
-    """Cliff-free SE(3)+permutation hashing on .xx5 grids, planar, and collinear geometries."""
-    # Exact 0.001 A crystal-like grid whose canonical coords land directly on .xx5 half-boundaries
-    xx5_coords = [
-        [-18.375, -4.635, -2.525],
-        [18.375, -4.635, -2.525],
-        [18.375, 4.635, -2.525],
-        [-18.375, 4.635, -2.525],
-        [-18.375, -4.635, 2.525],
-        [18.375, -4.635, 2.525],
-        [18.375, 4.635, 2.525],
-        [-18.375, 4.635, 2.525],
-    ]
+def test_canonicalize_se3_planar_and_collinear_invariance() -> None:
+    """SE(3)+permutation canonicalization is invariant on planar and collinear geometries."""
     geometries = [
-        _make_geom_structure("GRID_XX5", xx5_coords),
         _make_geom_structure("PLANAR_SQ", [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
         _make_geom_structure("PLANAR_RECT", [[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [6.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
         _make_geom_structure(
@@ -350,43 +339,11 @@ def test_structure_coord_hash_cliff_free_and_planar_invariance() -> None:
         ),
     ]
     for st in geometries:
-        h0 = structure_coord_hash(st)
+        c0 = canonicalize_se3_structure(st)
         for seed in (1, 2, 3, 42, 101, 2026):
-            sp, _, _ = apply_se3_permutation(st, seed=seed)
-            assert structure_coord_hash(sp) == h0
-
-    # Hash remains sensitive to genuine structural shifts and mirror chirality
-    chiral = _make_geom_structure(
-        "CHIRAL_4",
-        [[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [5.0, 3.5, 0.0], [2.0, 1.5, 4.2]],
-    )
-    shifted = _make_geom_structure(
-        "CHIRAL_4",
-        [[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [5.0, 3.5, 0.0], [2.0, 1.5, 4.25]],
-    )
-    mirrored = _make_geom_structure(
-        "CHIRAL_4",
-        [[0.0, 0.0, 0.0], [3.8, 0.0, 0.0], [5.0, 3.5, 0.0], [2.0, 1.5, -4.2]],
-    )
-    assert structure_coord_hash(chiral) != structure_coord_hash(shifted)
-    assert structure_coord_hash(chiral) != structure_coord_hash(mirrored)
-
-
-@pytest.mark.requires_structures
-def test_structure_coord_hash_real_oligomers_se3_invariance() -> None:
-    """Real crystallographic homotetramers match across random SE(3)+permutation seeds."""
-    for rel in (
-        "data/benchmarks/structures/pdb_00001yfe_asm1.cif",
-        "data/benchmarks/structures/pdb_00001kuu_asm1.cif",
-    ):
-        cif_path = REPO_ROOT / rel
-        if not cif_path.exists():
-            pytest.skip(f"Missing benchmark structure: {rel}")
-        st = load_and_clean_structure(cif_path)
-        h0 = structure_coord_hash(st)
-        for seed in (1, 2, 3, 42, 101, 2026):
-            sp, _, _ = apply_se3_permutation(st, seed=seed)
-            assert structure_coord_hash(sp) == h0
+            sp, _, inv = apply_se3_permutation(st, seed=seed)
+            cp = canonicalize_se3_structure(sp)
+            assert float(np.max(np.abs(cp.ca_coords[inv] - c0.ca_coords))) <= 1e-12
 
 
 def test_canonicalize_se3_small_n_and_pdb_negative_zero_normalization(tmp_path: Path) -> None:
@@ -432,7 +389,6 @@ def test_canonicalize_se3_small_n_and_pdb_negative_zero_normalization(tmp_path: 
         ("planar", st_planar),
     ):
         c0 = canonicalize_se3_structure(st)
-        h0 = structure_coord_hash(st)
         p0 = tmp_path / f"{tag}_base.pdb"
         write_cleaned_pdb(c0, p0)
         t0 = p0.read_text(encoding="utf-8")
@@ -447,7 +403,6 @@ def test_canonicalize_se3_small_n_and_pdb_negative_zero_normalization(tmp_path: 
                 ap = {an: xyz for an, _el, xyz in cp.heavy_atoms_by_idx[int(inv[idx])]}
                 for an, xyz0 in a0.items():
                     assert float(np.max(np.abs(ap[an] - xyz0))) <= 1e-12
-            assert structure_coord_hash(sp) == h0
             pp = tmp_path / f"{tag}_{seed}.pdb"
             write_cleaned_pdb(cp, pp)
             tp = pp.read_text(encoding="utf-8")

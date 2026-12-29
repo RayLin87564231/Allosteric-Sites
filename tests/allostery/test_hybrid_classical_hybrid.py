@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from allostery._shared import biophys_python_path, write_sequential_cleaned_pdb
+from allostery._shared import biophys_python_path, write_cleaned_pdb
 from allostery.hybrid import classical_hybrid as ch
 from allostery.hybrid.classical_hybrid import (
     APOPSolver,
@@ -48,7 +48,15 @@ def test_hcc_solvers_metadata_and_contract() -> None:
     assert "10.1093/bioinformatics/btad275" in apop.metadata.hyperparameters["citation"]
 
     disclosures = apop.metadata.hyperparameters["upstream_disclosures"]
-    assert all("m1_d3" not in k for k in apop.metadata.hyperparameters)
+    assert {
+        "gnm_cutoff_A",
+        "gamma_normal",
+        "gamma_pocket",
+        "fpocket_feature_index",
+        "one_pocket_std_zero_nan_guard",
+        "canonicalized_for_se3",
+        "upstream_disclosures",
+    } <= set(apop.metadata.hyperparameters)
     assert "allostery_py_170_197" in disclosures
     assert "allostery_py_219_227" in disclosures
     assert "allostery_py_220_225" in disclosures
@@ -69,7 +77,7 @@ def test_sequential_pdb_and_offline_parsers(
 ) -> None:
     struct, _ = make_synthetic_structure(n_residues=5, tier=ResolutionTier.R1, multichain=True, with_icodes=True)
     pdb_path = tmp_path / "seq.pdb"
-    rmap = write_sequential_cleaned_pdb(struct, pdb_path)
+    rmap = write_cleaned_pdb(struct, pdb_path, sequential_resseq=True)
     assert len(rmap) == len(struct.residues)
     pairs = [(r["pdb_chain"], r["resseq"]) for r in rmap]
     assert len(set(pairs)) == len(rmap)
@@ -134,7 +142,7 @@ def test_essa_fpocket_5mo4_prody_rankpockets_rounding_parity(
     """parse_essa_fpocket_payload matches ProDy ESSA.rankPockets() rounding."""
     assert "write_sequential_cleaned_pdb" not in ch.__all__
     struct, _ = make_synthetic_structure(n_residues=6, tier=ResolutionTier.R1, chain_id="A")
-    rmap = write_sequential_cleaned_pdb(struct, tmp_path / "syn.pdb")
+    rmap = write_cleaned_pdb(struct, tmp_path / "syn.pdb", sequential_resseq=True)
 
     # Exact 5MO4 Top-1 case where unrounded essa_max reversed ProDy's Pocket 1 vs Pocket 27:
     # round(2.7916, 1) == round(2.8440, 1) == 2.8, so LHD z-score MUST break the tie -> P1 > P25 > P27.
@@ -236,7 +244,7 @@ def test_hcc_preserve_order_respects_canonicalize_flag(
 
 
 @pytest.mark.requires_structures
-def test_hcc_solvers_layer_b_invariance(
+def test_hcc_solvers_reference_r1_invariance(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
 ) -> None:

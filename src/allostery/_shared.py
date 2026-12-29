@@ -11,12 +11,12 @@ module imports cleanly in offline CI with only base dependencies.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import math
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,11 +25,7 @@ from typing import Any
 
 import numpy as np
 
-from evalpipe.hygiene import (
-    CleanedStructure,
-    GraphBundle,
-    downgrade_structure_to_r3_synthetic,
-)
+from evalpipe.hygiene import CleanedStructure
 from evalpipe.models import ResolutionTier
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[2]
@@ -131,11 +127,6 @@ def resolve_solver_timeout_sec(explicit_timeout: float | None = None) -> float:
 def biophys_python_path() -> Path:
     """Return the path to the isolated ``.tools/envs/biophys/bin/python`` interpreter."""
     return tools_root() / "envs" / "biophys" / "bin" / "python"
-
-
-def quantum_python_path() -> Path:
-    """Return the path to the isolated ``.tools/envs/quantum/bin/python`` interpreter."""
-    return tools_root() / "envs" / "quantum" / "bin" / "python"
 
 
 def resolve_tool(name: str) -> Path:
@@ -403,23 +394,6 @@ def write_cleaned_pdb(
     return residue_map
 
 
-def write_sequential_cleaned_pdb(
-    structure: CleanedStructure,
-    pdb_path: str | Path,
-    *,
-    ter_on_breaks: bool = True,
-    preserve_order: bool = False,
-) -> list[dict[str, Any]]:
-    """Serialize ``structure`` to a canonical PDB with collision-free sequential ``1..M`` resseq."""
-    return write_cleaned_pdb(
-        structure,
-        pdb_path,
-        sequential_resseq=True,
-        preserve_order=preserve_order,
-        ter_on_breaks=ter_on_breaks,
-    )
-
-
 def build_pdb_residue_lookup(
     residue_map: Sequence[Mapping[str, Any]],
 ) -> dict[tuple[str, int, str], int]:
@@ -626,34 +600,6 @@ def canonicalize_se3_structure(structure: CleanedStructure) -> CleanedStructure:
     )
 
 
-# Golden-ratio conjugate phase offset avoids rounding cliffs on exact 0.001 A
-# mmCIF grids, half-grids, and zero planes (Hurwitz worst-case irrational).
-_COORD_HASH_SCALE: float = 100.0
-_COORD_HASH_PHASE: float = (math.sqrt(5.0) - 1.0) / 2.0
-
-
-def _quantize_coord_for_hash(value: float) -> int:
-    """Quantize a canonical coordinate at 0.01 A resolution without rational-grid cliffs or -0.0."""
-    val = 0.0 if abs(value) < 1e-12 else float(value)
-    return math.floor(val * _COORD_HASH_SCALE + _COORD_HASH_PHASE)
-
-
-def structure_coord_hash(structure: CleanedStructure) -> str:
-    """Compute a deterministic SE(3)- and permutation-invariant SHA-256 hash of ``structure``."""
-    canon = canonicalize_se3_structure(structure)
-    ordered = canonical_residue_order(canon)
-    h = hashlib.sha256()
-    h.update(f"{canon.pdb_id}|{canon.resolution_tier.value}|{len(canon.residues)}\n".encode())
-    for idx in ordered:
-        r = canon.residues[idx]
-        x, y, z = canon.ca_coords[idx]
-        qx = _quantize_coord_for_hash(float(x))
-        qy = _quantize_coord_for_hash(float(y))
-        qz = _quantize_coord_for_hash(float(z))
-        h.update(f"{r.key}|{r.comp}|{qx},{qy},{qz}\n".encode())
-    return h.hexdigest()[:16]
-
-
 def apply_se3_permutation(
     structure: CleanedStructure,
     *,
@@ -718,14 +664,6 @@ def apply_se3_permutation(
         heavy_atoms_by_idx=new_heavy,
     )
     return new_struct, perm, inv_perm
-
-
-def degrade_structure_to_r3(
-    structure: CleanedStructure,
-    beta: float = 1.0,
-) -> tuple[CleanedStructure, GraphBundle]:
-    """Synthetic ``R1 -> R3`` degradation stripping heavy atoms and rebuilding the R3 Cα graph."""
-    return downgrade_structure_to_r3_synthetic(structure, beta=beta)
 
 
 # ---------------------------------------------------------------------------
@@ -802,6 +740,7 @@ def cleanup_docker_container(docker_bin: str, container_name: str) -> None:
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
             [docker_bin, "rm", "-f", container_name],
+            cwd=tempfile.gettempdir(),
             capture_output=True,
             text=True,
             timeout=30.0,
@@ -882,11 +821,9 @@ __all__ = [
     "canonical_residue_order",
     "canonicalize_se3_structure",
     "cleanup_docker_container",
-    "degrade_structure_to_r3",
     "is_ca_only_structure",
     "make_docker_container_name",
     "parse_fpocket_pocket_atom_residues",
-    "quantum_python_path",
     "remap_pdb_chain_ids",
     "resolve_orthosteric_indices",
     "resolve_remote_config",
@@ -894,8 +831,6 @@ __all__ = [
     "resolve_tool",
     "run_docker_worker",
     "run_fpocket",
-    "structure_coord_hash",
     "tools_root",
     "write_cleaned_pdb",
-    "write_sequential_cleaned_pdb",
 ]

@@ -803,7 +803,7 @@ def _build_sbsmma_bound_springs(
 
     chain_arr = np.asarray(chains_c, dtype=object)
     ortho_by_chain: dict[str, list[int]] = {}
-    for idx in sorted(set(int(i) for i in ortho_c)):
+    for idx in sorted({int(i) for i in ortho_c}):
         ortho_by_chain.setdefault(str(chain_arr[idx]), []).append(idx)
 
     multi_chain = len(ortho_by_chain) > 1

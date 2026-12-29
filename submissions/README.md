@@ -1,8 +1,16 @@
 # Teammate Solver Sandbox (`submissions/`)
 
-Develop, test, and benchmark your own classical, ML, deep learning, hybrid, or quantum allosteric site solver against the locked `evalpipe 0.6.0` (Protocol `v3.5`, Dataset `v1.3`) harness—without modifying `src/evalpipe/` or `data/benchmarks/*.json`.
+Develop, test, and benchmark your own classical, ML, deep learning, hybrid, or quantum allosteric site solver against the locked `evalpipe 0.6.1` (Protocol `v3.5`, Dataset `v1.3`) harness—without modifying `src/evalpipe/` or `data/benchmarks/*.json`.
 
 > **Golden Rule:** Keep all solver code, helper modules, and unit tests inside `submissions/<your_method>/`. Never edit `src/evalpipe/` or `data/benchmarks/*.json` in a method PR, and never import private `evalpipe._*` or `allostery._*` symbols.
+
+---
+
+## Active Experimental Submissions
+
+| Submission | Paradigms & Solvers | Research Proposal & Stage-1C SSOT |
+| :--- | :--- | :--- |
+| **[coherent_damped_allostery/](coherent_damped_allostery/README.md)** | `4` zero-parameter Track B finalists (`cda_gw_rsasa_blind` [`H-CQ`, `5B_Early_FTQC`], `cda_cldiff_blind` [`H-CC`], `cda_hinge_clstat_blind` [`H-CC`], `cda_gw_rsasa_seeded` [`H-CQ`, `5B_Early_FTQC`]) with mirrored unit, `SE(3)`+permutation invariance, and `R3`-purity tests | [experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md) (`Status: ACTIVE_PROPOSAL`) |
 
 ---
 
@@ -163,4 +171,4 @@ Full schema definitions live in [src/evalpipe/contract.py](../src/evalpipe/contr
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — Local verification commands, native Linux `.tools/` conventions, and PR checklist.
 - [docs/protocol/evaluation_protocol.md](../docs/protocol/evaluation_protocol.md) — Complete Protocol `v3.5` mathematical specification.
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — Package architecture, 10-Factor Policy-as-Code rules, and Git boundaries.
-- [experiments/README.md](../experiments/README.md) & [experiments/research/README.md](../experiments/research/README.md) — Certified ledgers and Stage 2+ collaborative research workspace.
+- [experiments/README.md](../experiments/README.md), [experiments/research/README.md](../experiments/research/README.md), & [experiments/research/coherent_damped_allostery.md](../experiments/research/coherent_damped_allostery.md) — Certified ledgers, Stage 2+ collaborative research workspace, and active Stage 1C candidate specification.

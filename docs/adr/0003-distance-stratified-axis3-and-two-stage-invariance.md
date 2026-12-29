@@ -12,7 +12,7 @@ Validating both 1D per-residue allosteric scores and optional $N \times N$ resid
 
 ## Decision
 
-`evalpipe 0.6.0` (`Protocol v3.5`) pairs **Two-Stage Factorized Quantum Invariance** (`src/evalpipe/invariance.py`) with a **5-Axis $N \times N$ Connectivity Validation Suite** featuring per-pair distance-stratified nonparametric-residualized Axis 3 validation, outlier-robust Rice (1984) $R^2$ anti-proximity checks, and exact multi-scale Kirchhoff subset CFB (`src/evalpipe/connectivity.py`):
+`evalpipe 0.6.1` (`Protocol v3.5`) pairs **Two-Stage Factorized Quantum Invariance** (`src/evalpipe/invariance.py`) with a **5-Axis $N \times N$ Connectivity Validation Suite** featuring per-pair distance-stratified nonparametric-residualized Axis 3 validation, outlier-robust Rice (1984) $R^2$ anti-proximity checks, and exact multi-scale Kirchhoff subset CFB (`src/evalpipe/connectivity.py`):
 
 ### 1. Dual-Mode & Two-Stage Factorized Invariance (`residue_scores` + `connectivity_matrix`)
 

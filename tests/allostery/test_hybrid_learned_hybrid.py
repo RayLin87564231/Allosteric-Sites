@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
+import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +21,10 @@ import pytest
 
 from allostery import _shared
 from allostery._ml_runtime import (
-    measure_raw_vs_canonical_se3_drift,
     ml_env_python,
     ml_tool_path,
 )
-from allostery._shared import degrade_structure_to_r3, write_sequential_cleaned_pdb
+from allostery._shared import biophys_python_path, write_cleaned_pdb
 from allostery.classical import CLASSICAL_SOLVER_REGISTRY
 from allostery.hybrid import (
     HYBRID_ACTIVE_SOLVERS,
@@ -48,7 +50,7 @@ from allostery.hybrid.learned_hybrid import (
 )
 from allostery.interface import AllostericSolver, SolverOutput
 from allostery.registry import get_solver_registry, total_active_solvers
-from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.hygiene import CleanedStructure, GraphBundle, downgrade_structure_to_r3_synthetic
 from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
@@ -159,7 +161,7 @@ def test_deeppocket_and_mef_allosite_r3_and_offline_parsers(
         MEFAlloSiteSolver().solve(r3_struct, r3_graph, [])
 
     r1_struct, _ = make_synthetic_structure(n_residues=6, tier=ResolutionTier.R1, chain_id="A")
-    rmap = write_sequential_cleaned_pdb(r1_struct, tmp_path / "syn.pdb")
+    rmap = write_cleaned_pdb(r1_struct, tmp_path / "syn.pdb", sequential_resseq=True)
 
     dp_payload = {
         "n_pockets": 2,
@@ -244,26 +246,21 @@ def test_allopred_driver_parallel_spawn_safety_and_env_forwarding(
     make_synthetic_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Verify _ALLOPRED_DRIVER_SCRIPT is spawn-safe valid Python and solve() forwards ALLOPRED_WORKERS + BLAS pins."""
-    import ast
-    import subprocess
-
-    from allostery.hybrid import learned_hybrid as lh
-
-    tree = ast.parse(lh._ALLOPRED_DRIVER_SCRIPT)
+    tree = ast.parse(learned_hybrid._ALLOPRED_DRIVER_SCRIPT)
     top_func_names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
     assert "_init_pocket_worker" in top_func_names
     assert "_eval_single_pocket" in top_func_names
     assert "main" in top_func_names
-    assert 'if __name__ == "__main__":' in lh._ALLOPRED_DRIVER_SCRIPT
-    assert "ProcessPoolExecutor" in lh._ALLOPRED_DRIVER_SCRIPT
-    assert "ALLOPRED_WORKERS" in lh._ALLOPRED_DRIVER_SCRIPT
+    assert 'if __name__ == "__main__":' in learned_hybrid._ALLOPRED_DRIVER_SCRIPT
+    assert "ProcessPoolExecutor" in learned_hybrid._ALLOPRED_DRIVER_SCRIPT
+    assert "ALLOPRED_WORKERS" in learned_hybrid._ALLOPRED_DRIVER_SCRIPT
     for thr_var in (
         "OMP_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
         "MKL_NUM_THREADS",
         "VECLIB_MAXIMUM_THREADS",
     ):
-        assert thr_var in lh._ALLOPRED_DRIVER_SCRIPT
+        assert thr_var in learned_hybrid._ALLOPRED_DRIVER_SCRIPT
 
     # Verify AlloPredSolver.solve() forwards ALLOPRED_WORKERS and BLAS thread pins in subprocess env
     fake_fpocket = tmp_path / "fpocket"
@@ -289,8 +286,7 @@ def test_allopred_driver_parallel_spawn_safety_and_env_forwarding(
             )
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(_shared.subprocess, "run", _fake_run)
-    monkeypatch.setattr(lh.subprocess, "run", _fake_run)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
     r1_struct, r1_graph = make_synthetic_structure(n_residues=8, tier=ResolutionTier.R1, chain_id="A", with_icodes=True)
     solver = AlloPredSolver(
         fpocket_bin=fake_fpocket,
@@ -388,10 +384,6 @@ def test_ifsite_r1_missing_terminal_n_native_nan_masking(
     make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Regression test: R1 structures with 1-2 missing terminal N atoms use native NaN masking."""
-    from dataclasses import replace
-
-    from allostery.hybrid import learned_hybrid as lh
-
     s_r1, g_r1 = make_two_chain_structure(r3_ca_only=False)
     first_by_chain: dict[str, tuple[int, int]] = {}
     for idx, res in enumerate(s_r1.residues):
@@ -428,7 +420,7 @@ def test_ifsite_r1_missing_terminal_n_native_nan_masking(
         captured_payload.update(payload)
         return {"chain_probs": [[0.1 + 0.1 * i for i in range(len(ch["coords"]))] for ch in payload["chains"]]}
 
-    monkeypatch.setattr(lh, "run_python_worker", _fake_worker)
+    monkeypatch.setattr(learned_hybrid, "run_python_worker", _fake_worker)
     out = IFSiteSolver().solve(s_partial, g_r1, [], seed=42)
     assert len(out.residue_scores) == len(s_partial.residues)
     assert np.all(np.isfinite(out.residue_scores))
@@ -452,9 +444,6 @@ def test_docker_hybrid_solvers_named_container_and_cleanup_on_timeout(
     make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Verify DeepPocket & MEF-AlloSite pass --name evalpipe-<solver>-<uuid> and run docker rm -f on timeout/interrupt."""
-    import shutil
-    import subprocess
-
     # Force absence of native Linux env so Docker fallback is exercised
     empty_tools = tmp_path / "empty_tools"
     empty_tools.mkdir()
@@ -513,10 +502,6 @@ def test_deeppocket_native_linux_routing_zero_docker(
     make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Verify DeepPocket executes 100% natively (ZERO Docker) when envs/deeppocket exists."""
-    import subprocess
-
-    from allostery.hybrid import learned_hybrid as lh
-
     tools = tmp_path / "tools_root"
     native_py = tools / "envs" / "deeppocket" / "bin" / "python"
     native_py.parent.mkdir(parents=True)
@@ -562,8 +547,8 @@ def test_deeppocket_native_linux_routing_zero_docker(
         )
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(lh, "run_docker_worker", _forbid_docker)
-    monkeypatch.setattr(lh.subprocess, "run", _fake_native_run)
+    monkeypatch.setattr(learned_hybrid, "run_docker_worker", _forbid_docker)
+    monkeypatch.setattr(learned_hybrid.subprocess, "run", _fake_native_run)
 
     s_r1, g_r1 = make_two_chain_structure(r3_ca_only=False)
     solver = DeepPocketSolver()
@@ -584,16 +569,11 @@ def test_mef_allosite_native_linux_routing_and_mathfeature_fail_fast(
     make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """Verify MEF-AlloSite runs 100% natively (ZERO Docker) and fails fast if MathFeature is missing."""
-    import ast
-    import subprocess
-
-    from allostery.hybrid import learned_hybrid as lh
-
     # Worker script must parse cleanly, run Kgap.py with check=True, and emit diagnostics
-    ast.parse(lh._MEF_ALLOSITE_WORKER_SCRIPT)
-    assert "check=True" in lh._MEF_ALLOSITE_WORKER_SCRIPT
-    assert '"n_selected_features_from_kgap"' in lh._MEF_ALLOSITE_WORKER_SCRIPT
-    assert '"n_nan_feature_cells_per_subset"' in lh._MEF_ALLOSITE_WORKER_SCRIPT
+    ast.parse(learned_hybrid._MEF_ALLOSITE_WORKER_SCRIPT)
+    assert "check=True" in learned_hybrid._MEF_ALLOSITE_WORKER_SCRIPT
+    assert '"n_selected_features_from_kgap"' in learned_hybrid._MEF_ALLOSITE_WORKER_SCRIPT
+    assert '"n_nan_feature_cells_per_subset"' in learned_hybrid._MEF_ALLOSITE_WORKER_SCRIPT
 
     tools = tmp_path / "tools_root"
     native_py = tools / "envs" / "mef_allosite" / "bin" / "python"
@@ -646,8 +626,8 @@ def test_mef_allosite_native_linux_routing_and_mathfeature_fail_fast(
         )
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(lh, "run_docker_worker", _forbid_docker)
-    monkeypatch.setattr(lh.subprocess, "run", _fake_native_run)
+    monkeypatch.setattr(learned_hybrid, "run_docker_worker", _forbid_docker)
+    monkeypatch.setattr(learned_hybrid.subprocess, "run", _fake_native_run)
 
     solver = MEFAlloSiteSolver()
     assert solver.metadata.hybrid_subtype == "H-CMD"
@@ -662,9 +642,15 @@ def test_mef_allosite_native_linux_routing_and_mathfeature_fail_fast(
 @pytest.mark.requires_structures
 def test_real_allopred_on_tier1_sample_and_se3_invariance(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    measure_raw_vs_canonical_se3_drift: Callable[..., dict[str, Any]],
 ) -> None:
-    if not ml_tool_path("envs/biophys/bin/fpocket").exists() or not ml_tool_path("bin/svm_classify").exists():
-        pytest.skip("Local .tools/ AlloPred binaries not provisioned")
+    if (
+        not ml_tool_path("envs/biophys/bin/fpocket").exists()
+        or not ml_tool_path("bin/svm_classify").exists()
+        or not ml_tool_path("repos/allopred").exists()
+        or not biophys_python_path().exists()
+    ):
+        pytest.skip("Local .tools/ AlloPred toolchain not provisioned")
 
     struct, graph, ortho_keys = reference_structure_r1
     canon_solver = AlloPredSolver(canonicalize_se3=True)
@@ -686,7 +672,7 @@ def test_real_allopred_on_tier1_sample_and_se3_invariance(
 
 
 @pytest.mark.requires_structures
-def test_real_ifsite_layer_b_invariance_and_r3(
+def test_real_ifsite_reference_r1_invariance_and_r3(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     assert_se3_invariance: Callable[..., np.ndarray],
 ) -> None:
@@ -697,13 +683,13 @@ def test_real_ifsite_layer_b_invariance_and_r3(
     orig = assert_se3_invariance(solver, struct, graph)
     assert float(np.min(orig)) >= 0.0 and float(np.max(orig)) <= 1.0
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     with pytest.raises(RuntimeError, match="R3"):
         solver.solve(s_r3, g_r3, [], seed=42)
 
 
 @pytest.mark.requires_structures
-def test_real_deepallo_layer_b_invariance_and_r3(
+def test_real_deepallo_reference_r1_invariance_and_r3(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     assert_se3_invariance: Callable[..., np.ndarray],
 ) -> None:
@@ -714,6 +700,6 @@ def test_real_deepallo_layer_b_invariance_and_r3(
     orig = assert_se3_invariance(solver, struct, graph)
     assert float(np.min(orig)) >= 0.0 and float(np.max(orig)) <= 1.0
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     with pytest.raises(RuntimeError, match="R3"):
         solver.solve(s_r3, g_r3, [], seed=42)

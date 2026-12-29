@@ -4,6 +4,18 @@ All notable changes to **Allosteric Sites** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Coherent Damped Allostery Experimental Submission ([submissions/coherent_damped_allostery/](submissions/coherent_damped_allostery/README.md)):** Added four zero-parameter, strictly `SE(3)`- and residue-permutation-invariant (`<= 5.98e-13`) static-apo solvers (`cda_gw_rsasa_blind`, `cda_cldiff_blind`, `cda_hinge_clstat_blind`, `cda_gw_rsasa_seeded`) with mirrored unit/invariance/`R3`-purity tests built on smooth `FF-1b` Hinsen–MJ96 + exact DREIDING Eq. C1.1 1–3 bond-angle chord stiffness, `R2-B` (`Cβ + 1.54 Å`) resolution compensation, watertight Delaunay dual-graph pockets (`A_bal`, `sqrt_share`), and coupled $N \times N$ connectivity matrices.
+- **Post-Pivot Research Proposal & Permanent Falsification Entries:** Authored [experiments/research/coherent_damped_allostery.md](experiments/research/coherent_damped_allostery.md) (`Status: ACTIVE_PROPOSAL`, Stage 1C native `evalpipe 0.6.1 --mode full` SSOT) and appended permanent scientific falsifications `NR-009` and `NR-010` to [experiments/negative_results.md](experiments/negative_results.md).
+
+### Changed
+- **`evalpipe 0.6.1` (`Protocol v3.5` Refinements):** Updated harness version to `0.6.1` (preserving backward compatibility across `COMPATIBLE_RAW_HARNESS_VERSIONS = {"0.6.0", "0.6.1"}`) and completed repo-wide code, infrastructure, documentation, and bibliography (`zhang2024hinge`) synchronization.
+- **Post-`NR-009`/`NR-010` Documentation & Roadmap Alignment:** Pivoted [experiments/research/quantum_solution_roadmap.md](experiments/research/quantum_solution_roadmap.md), [experiments/benchmarks/quantum.md](experiments/benchmarks/quantum.md) (§6 prose), [experiments/README.md](experiments/README.md) (Active Research Roadmap), [docs/theory/baseline_findings_and_gaps.md](docs/theory/baseline_findings_and_gaps.md), [docs/theory/literature_survey.md](docs/theory/literature_survey.md), and [submissions/README.md](submissions/README.md) from retired Phonon-ENAQT / `Candidates A+–F` proposals to Coherent Damped Allostery.
+
+---
+
 ## [1.0.0] - 2026-12-21
 
 ### Milestone — Frozen Scientific-Neutral Benchmark & 5-Paradigm Evaluation Platform
@@ -191,6 +203,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Initial `evalpipe` Harness (`src/evalpipe/`):** Blind evaluation runner, canonical `AllostericSolver` Dual-Track contract, holdout anti-peeking guards, resolution-tier hygiene (`R1`/`R2`/`R3`), size-invariant projection, statistical comparison CLI, and collaborator sandbox (`submissions/_template/`).
 - **First-Principles Scientific Documentation (`docs/`):** Challenge scope, target structural dossier, biochemical foundations, allostery structural atlas, literature survey, quantum biophysics roadmap, benchmark design SOP, and evaluation protocol.
 
+[Unreleased]: https://github.com/George930502/Allosteric-Sites/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.8.0...v1.0.0
 [0.8.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/George930502/Allosteric-Sites/compare/v0.6.0...v0.7.0

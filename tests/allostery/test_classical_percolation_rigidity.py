@@ -14,7 +14,6 @@ import pytest
 from allostery._shared import (
     REPO_ROOT,
     biophys_python_path,
-    degrade_structure_to_r3,
     resolve_tool,
 )
 from allostery.classical import (
@@ -31,7 +30,13 @@ from allostery.classical.percolation_rigidity import (
     parse_frustratometer_configurational_file,
 )
 from allostery.interface import AllostericSolver, SolverOutput
-from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph, load_and_clean_structure
+from evalpipe.hygiene import (
+    CleanedStructure,
+    GraphBundle,
+    build_structural_graph,
+    downgrade_structure_to_r3_synthetic,
+    load_and_clean_structure,
+)
 from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
@@ -85,7 +90,7 @@ def test_percolation_rigidity_r3_incompatibility_raises_clean_runtime_error(
 
     # Also guard C-alpha-only structures even if resolution_tier is marked R1
     r1_struct, _ = make_synthetic_structure(n_residues=10, tier=ResolutionTier.R1, chain_id="AAA")
-    ca_only_struct, ca_only_graph = degrade_structure_to_r3(r1_struct)
+    ca_only_struct, ca_only_graph = downgrade_structure_to_r3_synthetic(r1_struct)
     for solver in (OhmSolver(), OhmDetrendedSolver(), FrustratometerSolver()):
         with pytest.raises(RuntimeError, match="R3"):
             solver.solve(ca_only_struct, ca_only_graph, ["AAA:10"], seed=42)
@@ -247,8 +252,6 @@ def test_frustratometer_5adens_non_alphabetical_multichain_remap(tmp_path: Path)
       -> remapped back to Z,C,M
     - Authentic PDB chain IDs (F,G,H,I) already present -> preserved verbatim
     """
-    from allostery.classical.percolation_rigidity import parse_frustratometer_5adens_file
-
     header = (
         "Res ChainRes Total nHighlyFrst nNeutrallyFrst nMinimallyFrst "
         "relHighlyFrustrated relNeutralFrustrated relMinimallyFrustrated\n"
@@ -398,7 +401,10 @@ def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() ->
         key=lambda e: e["n_residues_apo"],
     )
     entry = BenchmarkEntry.model_validate(entry_dict)
-    struct = load_and_clean_structure(REPO_ROOT / entry.apo_cif_path, entry.apo_chains)
+    cif_path = REPO_ROOT / entry.apo_cif_path
+    if not cif_path.exists():
+        pytest.skip(f"Missing benchmark structure: {entry.apo_cif_path}")
+    struct = load_and_clean_structure(cif_path, entry.apo_chains)
     graph = build_structural_graph(struct)
 
     solvers: list[Any] = [
@@ -414,7 +420,7 @@ def test_real_ohm_and_frustratometer_on_tier1_sample_with_invariance_and_r3() ->
         inv = run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
         assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     for r3_fail in (OhmSolver(rounds=300), OhmDetrendedSolver(rounds=300), FrustratometerSolver()):
         with pytest.raises(RuntimeError):
             r3_fail.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42)

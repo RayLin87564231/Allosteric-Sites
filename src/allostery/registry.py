@@ -4,7 +4,7 @@ Serves as the sole registration source of truth across all 5 MECE paradigms
 (``classical``, ``traditional_ml``, ``deep_learning``, ``hybrid``, ``quantum``) plus
 ``sanity_control`` and quarantined PAVA distance-detrending ablation companions
 (``ablation_registry``, opt-in via ``include_ablations=True``) under Protocol v3.5 /
-``evalpipe 0.6.0``.
+``evalpipe 0.6.1``.
 
 Also exposes public read-only provenance accessors backed by the packaged
 ``allostery/data/solver_provenance_catalog.json`` catalog so external callers and
@@ -75,8 +75,7 @@ class SolverSpec:
         if self.solver_cls is not None:
             return self.solver_cls
         mod = importlib.import_module(self.module_path)
-        cls = getattr(mod, self.class_name)
-        return cls
+        return getattr(mod, self.class_name)
 
 
 _BUILTIN_SPECS: tuple[SolverSpec, ...] = (

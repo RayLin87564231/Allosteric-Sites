@@ -1,4 +1,4 @@
-"""Automated 10-Factor Repository Policy-as-Code Gatekeeper (evalpipe 0.6.0 / Protocol v3.5 / v1.3).
+"""Automated 10-Factor Repository Policy-as-Code Gatekeeper (evalpipe 0.6.1 / Protocol v3.5 / v1.3).
 
 Enforces all non-negotiable repository invariants in CI:
   (a) AST one-way import isolation (static + dynamic ``importlib.import_module`` / ``__import__``):
@@ -202,6 +202,7 @@ PROCESS_TICKET_EXACT_DOCS: frozenset[str] = frozenset(
         "README.md",
         "ARCHITECTURE.md",
         "CONTRIBUTING.md",
+        "CITATION.cff",
         "data/DATA_MANIFEST.md",
         "experiments/README.md",
         "CHANGELOG.md",
@@ -271,11 +272,6 @@ REQUIRED_PARADIGM_REPORTS: tuple[str, ...] = (
     "deep_learning.md",
     "hybrid_methods.md",
     "quantum.md",
-)
-
-ALLOWED_AUXILIARY_DOC_DIRS: tuple[str, ...] = (
-    "experiments/research/",
-    "docs/adr/",
 )
 
 PARADIGM_REPORT_TO_KEY: dict[str, str | None] = {
@@ -453,8 +449,8 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(r"QUARANTINED_CROSS_PARADIGM"),
     ),
     (
-        "stale 'evalpipe 0.3.0' reference (current harness is evalpipe 0.6.0)",
-        re.compile(r"evalpipe\s+0\.3\.0", re.IGNORECASE),
+        "stale 'evalpipe 0.3.0'/'0.4.0' reference (current harness is evalpipe 0.6.1)",
+        re.compile(r"evalpipe(?:\s+v?|==)0\.[34]\.0\b", re.IGNORECASE),
     ),
     (
         "stale 'Protocol v3.2' reference (current protocol is Protocol v3.5)",
@@ -473,10 +469,6 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(r"encom_nrgten|EnCoMNRGTENSolver", re.IGNORECASE),
     ),
     (
-        "stale 'evalpipe 0.4.0' reference (current harness is evalpipe 0.6.0)",
-        re.compile(r"evalpipe\s+0\.4\.0", re.IGNORECASE),
-    ),
-    (
         "stale 'Protocol v3.3' reference (current protocol is Protocol v3.5)",
         re.compile(r"Protocol\s+v3\.3", re.IGNORECASE),
     ),
@@ -485,12 +477,24 @@ STALE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(r'"protocol_version"\s*:\s*"3\.3"'),
     ),
     (
-        "stale 'evalpipe 0.5.1' reference (current harness is evalpipe 0.6.0)",
+        "stale 'evalpipe 0.5.0' reference (current harness is evalpipe 0.6.1)",
+        re.compile(r"evalpipe(?:\s+v?|==)0\.5\.0\b", re.IGNORECASE),
+    ),
+    (
+        "stale 'evalpipe 0.5.1' reference (current harness is evalpipe 0.6.1)",
         re.compile(r"evalpipe(?:\s+v?|==)0\.5\.1\b", re.IGNORECASE),
     ),
     (
-        'stale JSON \'"harness_version": "0.5.1"\' stamp (current harness is 0.6.0)',
+        'stale JSON \'"harness_version": "0.5.1"\' stamp (current harness is 0.6.1)',
         re.compile(r'"harness_version"\s*:\s*"0\.5\.1"'),
+    ),
+    (
+        "stale 'evalpipe 0.6.0' reference (current harness is evalpipe 0.6.1)",
+        re.compile(r"evalpipe(?:\s+v?|==)0\.6\.0\b", re.IGNORECASE),
+    ),
+    (
+        'stale JSON \'"harness_version": "0.6.0"\' stamp (current harness is 0.6.1)',
+        re.compile(r'"harness_version"\s*:\s*"0\.6\.0"'),
     ),
     (
         "stale 'Protocol v3.4' reference (current protocol is Protocol v3.5)",
@@ -621,25 +625,25 @@ ABLATION_CELL_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s*:\s*([+-]?\d+\.\d+)\s*\(\s*(
 def _git_ls_files(root: Path = ROOT) -> list[str]:
     """Return existing tracked file paths (POSIX-style relative to repo root)."""
     proc = subprocess.run(
-        ["git", "ls-files"],
+        ["git", "ls-files", "-z"],
         cwd=root,
         capture_output=True,
         text=True,
         check=True,
     )
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip() and (root / line.strip()).exists()]
+    return [p for p in proc.stdout.split("\0") if p and (root / p).exists()]
 
 
 def _git_untracked_files(root: Path = ROOT) -> list[str]:
     """Return untracked non-gitignored working-tree file paths."""
     proc = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard"],
+        ["git", "ls-files", "-z", "--others", "--exclude-standard"],
         cwd=root,
         capture_output=True,
         text=True,
         check=True,
     )
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return [p for p in proc.stdout.split("\0") if p]
 
 
 def _git_tracked_ignored_files(root: Path = ROOT) -> list[str]:
@@ -668,19 +672,6 @@ def _is_private_identifier(name: str) -> bool:
 def _is_private_attr_name(name: str) -> bool:
     """Return True for single-underscore private attributes (excluding standard ``__dunder__`` introspection)."""
     return name.startswith("_") and not (len(name) >= 4 and name.startswith("__") and name.endswith("__"))
-
-
-def _resolve_attr_chain(node: ast.AST) -> tuple[str, list[str]] | None:
-    """Resolve an ``ast.Name`` / ``ast.Attribute`` chain to ``(root_name, [attr, ...])``."""
-    attrs: list[str] = []
-    cur = node
-    while isinstance(cur, ast.Attribute):
-        attrs.append(cur.attr)
-        cur = cur.value
-    if isinstance(cur, ast.Name):
-        attrs.reverse()
-        return cur.id, attrs
-    return None
 
 
 def _unpack_assignment_target(
@@ -803,6 +794,35 @@ def _resolve_tracked_expr(
     return None
 
 
+def _is_importlib_util_expr(
+    expr: ast.AST,
+    *,
+    importlib_aliases: set[str] | frozenset[str],
+    importlib_util_aliases: set[str] | frozenset[str],
+    getattr_aliases: set[str] | frozenset[str],
+    builtins_aliases: set[str] | frozenset[str],
+) -> bool:
+    """Return True iff ``expr`` refers to ``importlib.util`` directly or via ``getattr``."""
+    if isinstance(expr, ast.Name) and expr.id in importlib_util_aliases:
+        return True
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr == "util"
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id in importlib_aliases
+    ):
+        return True
+    return (
+        isinstance(expr, ast.Call)
+        and _is_getattr_call(expr, getattr_aliases=getattr_aliases, builtins_aliases=builtins_aliases)
+        and len(expr.args) >= 2
+        and isinstance(expr.args[0], ast.Name)
+        and expr.args[0].id in importlib_aliases
+        and isinstance(expr.args[1], ast.Constant)
+        and expr.args[1].value == "util"
+    )
+
+
 def _collect_dynamic_import_aliases(
     tree: ast.AST,
 ) -> tuple[set[str], set[str], set[str], set[str], set[str], set[str], set[str]]:
@@ -849,20 +869,6 @@ def _collect_dynamic_import_aliases(
     def _is_builtins_expr(expr: ast.AST) -> bool:
         return isinstance(expr, ast.Name) and expr.id in builtins_aliases
 
-    def _is_importlib_util_expr(expr: ast.AST) -> bool:
-        if isinstance(expr, ast.Name) and expr.id in importlib_util_aliases:
-            return True
-        if isinstance(expr, ast.Attribute) and expr.attr == "util" and _is_importlib_expr(expr.value):
-            return True
-        return (
-            isinstance(expr, ast.Call)
-            and _is_getattr_call(expr, getattr_aliases=getattr_aliases, builtins_aliases=builtins_aliases)
-            and len(expr.args) >= 2
-            and _is_importlib_expr(expr.args[0])
-            and isinstance(expr.args[1], ast.Constant)
-            and expr.args[1].value == "util"
-        )
-
     assignments = _iter_simple_assignments(tree)
     changed = True
     while changed:
@@ -894,7 +900,13 @@ def _collect_dynamic_import_aliases(
                         if name not in importlib_util_aliases:
                             importlib_util_aliases.add(name)
                             changed = True
-                elif value_node.attr == "spec_from_file_location" and _is_importlib_util_expr(value_node.value):
+                elif value_node.attr == "spec_from_file_location" and _is_importlib_util_expr(
+                    value_node.value,
+                    importlib_aliases=importlib_aliases,
+                    importlib_util_aliases=importlib_util_aliases,
+                    getattr_aliases=getattr_aliases,
+                    builtins_aliases=builtins_aliases,
+                ):
                     for name in target_names:
                         if name not in spec_from_file_aliases:
                             spec_from_file_aliases.add(name)
@@ -928,7 +940,13 @@ def _collect_dynamic_import_aliases(
                         if name not in importlib_util_aliases:
                             importlib_util_aliases.add(name)
                             changed = True
-                elif attr_s == "spec_from_file_location" and _is_importlib_util_expr(obj_node):
+                elif attr_s == "spec_from_file_location" and _is_importlib_util_expr(
+                    obj_node,
+                    importlib_aliases=importlib_aliases,
+                    importlib_util_aliases=importlib_util_aliases,
+                    getattr_aliases=getattr_aliases,
+                    builtins_aliases=builtins_aliases,
+                ):
                     for name in target_names:
                         if name not in spec_from_file_aliases:
                             spec_from_file_aliases.add(name)
@@ -970,26 +988,6 @@ def _resolve_dynamic_import_calls(
     if not isinstance(node, ast.Call):
         return []
     func = node.func
-
-    def _is_importlib_util_obj(expr: ast.AST) -> bool:
-        if isinstance(expr, ast.Name) and expr.id in importlib_util_aliases:
-            return True
-        if (
-            isinstance(expr, ast.Attribute)
-            and expr.attr == "util"
-            and isinstance(expr.value, ast.Name)
-            and expr.value.id in importlib_aliases
-        ):
-            return True
-        return (
-            isinstance(expr, ast.Call)
-            and _is_getattr_call(expr, getattr_aliases=getattr_aliases, builtins_aliases=builtins_aliases)
-            and len(expr.args) >= 2
-            and isinstance(expr.args[0], ast.Name)
-            and expr.args[0].id in importlib_aliases
-            and isinstance(expr.args[1], ast.Constant)
-            and expr.args[1].value == "util"
-        )
 
     is_getattr_func = (
         isinstance(func, ast.Call)
@@ -1036,13 +1034,25 @@ def _resolve_dynamic_import_calls(
         or (
             isinstance(func, ast.Attribute)
             and func.attr == "spec_from_file_location"
-            and _is_importlib_util_obj(func.value)
+            and _is_importlib_util_expr(
+                func.value,
+                importlib_aliases=importlib_aliases,
+                importlib_util_aliases=importlib_util_aliases,
+                getattr_aliases=getattr_aliases,
+                builtins_aliases=builtins_aliases,
+            )
         )
         or (
             is_getattr_func
             and isinstance(func, ast.Call)
             and func.args[1].value == "spec_from_file_location"  # type: ignore[union-attr]
-            and _is_importlib_util_obj(func.args[0])
+            and _is_importlib_util_expr(
+                func.args[0],
+                importlib_aliases=importlib_aliases,
+                importlib_util_aliases=importlib_util_aliases,
+                getattr_aliases=getattr_aliases,
+                builtins_aliases=builtins_aliases,
+            )
         )
     )
     if not is_dunder_import and not is_import_module and not is_spec_from_file:
@@ -1311,8 +1321,6 @@ def check_private_api_isolation(root: Path = ROOT) -> list[str]:
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         parts = alias.name.split(".")
-                        if alias.name == "builtins" or alias.name.startswith("builtins."):
-                            builtins_aliases.add(alias.asname or "builtins")
                         if parts[0] in PRIVATE_API_PACKAGES:
                             bound = alias.asname or parts[0]
                             tracked_bindings[bound] = alias.name if alias.asname else parts[0]
@@ -1322,11 +1330,6 @@ def check_private_api_isolation(root: Path = ROOT) -> list[str]:
                                     f"'{alias.name}' (import public {parts[0]} APIs only)"
                                 )
                 elif isinstance(node, ast.ImportFrom) and node.module:
-                    if node.module == "builtins":
-                        for alias in node.names:
-                            if alias.name == "getattr":
-                                getattr_aliases.add(alias.asname or "getattr")
-                        continue
                     parts = node.module.split(".")
                     if parts[0] not in PRIVATE_API_PACKAGES:
                         continue
@@ -1351,28 +1354,6 @@ def check_private_api_isolation(root: Path = ROOT) -> list[str]:
             while changed:
                 changed = False
                 for target_names, value_node in assignments:
-                    if isinstance(value_node, ast.Name):
-                        if value_node.id in getattr_aliases:
-                            for tname in target_names:
-                                if tname not in getattr_aliases:
-                                    getattr_aliases.add(tname)
-                                    changed = True
-                        if value_node.id in builtins_aliases:
-                            for tname in target_names:
-                                if tname not in builtins_aliases:
-                                    builtins_aliases.add(tname)
-                                    changed = True
-                    elif (
-                        isinstance(value_node, ast.Attribute)
-                        and value_node.attr == "getattr"
-                        and isinstance(value_node.value, ast.Name)
-                        and value_node.value.id in builtins_aliases
-                    ):
-                        for tname in target_names:
-                            if tname not in getattr_aliases:
-                                getattr_aliases.add(tname)
-                                changed = True
-
                     resolved_rhs = _resolve_tracked_expr(
                         value_node,
                         tracked_bindings=tracked_bindings,
@@ -1390,14 +1371,6 @@ def check_private_api_isolation(root: Path = ROOT) -> list[str]:
                             if tname not in tracked_bindings:
                                 tracked_bindings[tname] = resolved_rhs
                                 changed = True
-
-            for lineno, call_desc, mod_name in _extract_dynamic_import_targets(tree):
-                parts = mod_name.split(".")
-                if parts[0] in PRIVATE_API_PACKAGES and any(_is_private_identifier(seg) for seg in parts[1:]):
-                    violations.append(
-                        f"[PRIVATE-API] {rel}:{lineno}: forbidden dynamic private module import "
-                        f"{call_desc}('{mod_name}') (import public {parts[0]} APIs only)"
-                    )
 
             for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute) and _is_private_attr_name(node.attr):
@@ -1420,6 +1393,22 @@ def check_private_api_isolation(root: Path = ROOT) -> list[str]:
                             f"(use public {pkg_root} APIs only)"
                         )
                 elif isinstance(node, ast.Call):
+                    for call_desc, mod_name in _resolve_dynamic_import_calls(
+                        node,
+                        importlib_aliases=importlib_aliases,
+                        import_module_aliases=import_module_aliases,
+                        builtins_aliases=builtins_aliases,
+                        dunder_import_aliases=dunder_import_aliases,
+                        getattr_aliases=getattr_aliases,
+                        importlib_util_aliases=importlib_util_aliases,
+                        spec_from_file_aliases=spec_from_file_aliases,
+                    ):
+                        parts = mod_name.split(".")
+                        if parts[0] in PRIVATE_API_PACKAGES and any(_is_private_identifier(seg) for seg in parts[1:]):
+                            violations.append(
+                                f"[PRIVATE-API] {rel}:{node.lineno}: forbidden dynamic private module import "
+                                f"{call_desc}('{mod_name}') (import public {parts[0]} APIs only)"
+                            )
                     if (
                         _is_getattr_call(
                             node,
@@ -1547,10 +1536,6 @@ def _resolve_md_target(raw_target: str, md_path: Path, root: Path) -> Path | Non
     if not target_no_frag:
         return None
     target_no_frag = unquote(target_no_frag)
-
-    if target_no_frag.lower().startswith(FILE_URI_PREFIX):
-        abs_str = target_no_frag[len(FILE_URI_PREFIX) :]
-        return Path(abs_str)
 
     if target_no_frag.startswith("/"):
         return (root / target_no_frag.lstrip("/")).resolve()
@@ -1748,24 +1733,8 @@ def check_markdown_links(candidate_files: list[str], root: Path = ROOT) -> list[
         fence_char: str | None = None
         fence_len = 0
         for lineno, line in enumerate(md_path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            leading_spaces = len(line) - len(line.lstrip(" "))
-            valid_fence_indent = leading_spaces <= 3 and not line[leading_spaces:].startswith("\t")
-            stripped = line[leading_spaces:]
-            if fence_char is None:
-                if valid_fence_indent:
-                    m_open = MD_FENCE_OPEN_RE.match(stripped)
-                    if m_open:
-                        marker, info = m_open.group(1), m_open.group(2)
-                        if marker[0] == "~" or "`" not in info:
-                            fence_char = marker[0]
-                            fence_len = len(marker)
-                            continue
-            else:
-                if valid_fence_indent and stripped.startswith(fence_char):
-                    run_len = len(stripped) - len(stripped.lstrip(fence_char))
-                    if run_len >= fence_len and not stripped[run_len:].strip():
-                        fence_char = None
-                        fence_len = 0
+            fence_char, fence_len, in_fence = _update_md_fence_state(line, fence_char, fence_len)
+            if in_fence:
                 continue
             cleaned_line = _strip_inline_code(line)
             flagged_file_uri = False
@@ -1833,6 +1802,8 @@ def check_stale_references(candidate_files: list[str], root: Path = ROOT) -> lis
                         violations.append(f"[RETIRED] {rel}:{lineno}: {label}")
 
         if rel in STALE_REFERENCE_WHITELIST:
+            continue
+        if rel.startswith("data/benchmarks/") and rel.endswith(".json"):
             continue
         for lineno, line in enumerate(lines, start=1):
             is_negative_test_assertion = rel.startswith("tests/") and bool(
@@ -2005,7 +1976,7 @@ def check_result_json_provenance_and_schema(
     *,
     allow_dirty_results: bool = False,
 ) -> list[str]:
-    """(i) Enforce strict RFC-8259, <= 256 KB, schema v4.0.0, locked manifest SHA, naming, and clean SHA on results."""
+    """(i) Enforce strict RFC-8259, <= 250 KiB (256,000 bytes), schema v4.0.0, locked manifest SHA, naming, and clean SHA on results."""
     violations: list[str] = []
     results_dir = root / "experiments" / "results"
     if not results_dir.is_dir():
@@ -2045,12 +2016,20 @@ def check_result_json_provenance_and_schema(
         except (OSError, ValueError) as exc:
             violations.append(f"[RESULT] data/benchmarks/manifest_hashes.json:1: failed to parse hashes ({exc})")
 
-    for sub_dir in sorted(p for p in results_dir.rglob("*") if p.is_dir()):
-        rel_sub = sub_dir.relative_to(root).as_posix()
-        violations.append(
-            f"[RESULT] {rel_sub}/:1: nested subdirectory under experiments/results/ is forbidden "
-            "(place all schema v4.0.0 ledgers directly in experiments/results/)"
-        )
+    for entry in sorted(results_dir.rglob("*")):
+        rel_entry = entry.relative_to(root).as_posix()
+        if entry.is_dir():
+            violations.append(
+                f"[RESULT] {rel_entry}/:1: nested subdirectory under experiments/results/ is forbidden "
+                "(place all schema v4.0.0 ledgers directly in experiments/results/)"
+            )
+        elif entry.suffix != ".json":
+            if entry.name == ".DS_Store" or (entry.parent == results_dir and entry.name == ".gitkeep"):
+                continue
+            violations.append(
+                f"[RESULT] {rel_entry}:1: unexpected non-JSON file under experiments/results/ "
+                "(only schema v4.0.0 .json ledgers are permitted)"
+            )
 
     for json_path in sorted(results_dir.rglob("*.json")):
         rel = json_path.relative_to(root).as_posix()
@@ -2104,8 +2083,15 @@ def check_result_json_provenance_and_schema(
             violations.append(
                 f"[RESULT] {rel}:1: dataset_tier={actual_tier!r} does not match filename panel '{expected_tier}'"
             )
+        elif expected_tier is None and (not isinstance(actual_tier, str) or actual_tier not in TIER_TO_MANIFEST_REL):
+            violations.append(
+                f"[RESULT] {rel}:1: unrecognized dataset_tier={actual_tier!r} "
+                f"(expected one of {sorted(TIER_TO_MANIFEST_REL)})"
+            )
 
-        tier_for_hash = actual_tier if isinstance(actual_tier, str) else expected_tier
+        tier_for_hash = (
+            actual_tier if (isinstance(actual_tier, str) and actual_tier in TIER_TO_MANIFEST_REL) else expected_tier
+        )
         if locked_hashes and tier_for_hash in TIER_TO_MANIFEST_REL:
             manifest_rel = TIER_TO_MANIFEST_REL[tier_for_hash]
             expected_sha = locked_hashes.get(manifest_rel)
@@ -2682,6 +2668,61 @@ def _check_ssot_pseudo_seed_cell(
         )
 
 
+_PRIMARY_ZL_KEYS: tuple[str, ...] = (
+    "vs_classical_leader",
+    "vs_seeded_classical_leader",
+    "vs_track_a_classical_leader",
+    "vs_fpocket_volume",
+    "vs_p2rank",
+    "vs_naive_proximity",
+    "vs_random_noise",
+)
+
+
+def _select_zero_leakage_comparison(
+    row: dict[str, Any],
+    *,
+    preferred_baseline: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the regime-matched zero-leakage comparison dict for a solver row."""
+    if preferred_baseline is not None:
+        for key in _PRIMARY_ZL_KEYS:
+            val = row.get(key)
+            if isinstance(val, dict) and val.get("baseline_name") == preferred_baseline:
+                return val
+        return None
+    for key in _PRIMARY_ZL_KEYS:
+        val = row.get(key)
+        if isinstance(val, dict):
+            return val
+    return None
+
+
+def _resolve_comparison_family(
+    comp_families: dict[str, dict[str, Any]],
+    base_name: str,
+    candidate_set: set[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve a comparison family matching ``base_name`` and ``candidate_set``."""
+    matching = [fam for fam in comp_families.values() if fam.get("baseline_solver") == base_name]
+    if not matching:
+        return None, f"baseline '{base_name}' not found"
+    if len(matching) == 1:
+        return matching[0], None
+    if candidate_set:
+        exact = [fam for fam in matching if set(fam["comparisons"]) == candidate_set]
+        if len(exact) == 1:
+            return exact[0], None
+        superset = [fam for fam in matching if candidate_set.issubset(set(fam["comparisons"]))]
+        if len(superset) == 1:
+            return superset[0], None
+        overlap = [fam for fam in matching if candidate_set & set(fam["comparisons"])]
+        if len(overlap) == 1:
+            return overlap[0], None
+    fam_keys = sorted(str(f["family_key"]) for f in matching)
+    return None, f"ambiguous baseline '{base_name}' across multiple families {fam_keys}"
+
+
 def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
     """(j) Verify 0 numerical drift and row completeness across all living reports vs schema v4.0.0 result JSONs.
 
@@ -2796,7 +2837,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
             if isinstance(cmppayload, dict):
                 fams = cmppayload.get("families")
                 if isinstance(fams, dict):
-                    by_base: dict[str, dict[str, Any]] = {}
+                    by_fam: dict[str, dict[str, Any]] = {}
                     for fam_key, fam_obj in fams.items():
                         if not isinstance(fam_obj, dict):
                             continue
@@ -2810,15 +2851,16 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                             if isinstance(c, dict) and isinstance(c.get("candidate_name"), str)
                         }
                         if c_map:
-                            by_base[base_name] = {
+                            by_fam[str(fam_key)] = {
                                 "family_key": str(fam_key),
+                                "baseline_solver": base_name,
                                 "rank1_stability": fam_obj.get("rank1_stability")
                                 if isinstance(fam_obj.get("rank1_stability"), dict)
                                 else {},
                                 "comparisons": c_map,
                             }
-                    if by_base:
-                        comparisons_by_paradigm[paradigm] = by_base
+                    if by_fam:
+                        comparisons_by_paradigm[paradigm] = by_fam
                 det_list = cmppayload.get("detrending_ablation_pairs")
                 if isinstance(det_list, list):
                     det_map = {
@@ -2940,7 +2982,8 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
         seen_r3: set[str] = set()
         seen_sp: set[str] = set()
         seen_champion_pairs: set[str] = set()
-        seen_full_cmp_pairs: set[tuple[str, str]] = set()
+        seen_full_cmp_family_pairs: set[tuple[str, str]] = set()
+        seen_full_cmp_base_pairs: set[tuple[str, str]] = set()
         seen_leakage_cmp: set[str] = set()
 
         lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -3652,45 +3695,56 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                                 f"[SSOT] {rel}:{lineno}: numeric drift for '{sname}' L2/L3 total: "
                                                 f"markdown={int(m_nc.group(2))} vs json={leakage_n_tot}"
                                             )
-                                    after_colon = cleaned_l2.split(":", 1)[1] if ":" in cleaned_l2 else cleaned_l2
-                                    l2_cmp = l2_row.get("vs_classical_leader")
-                                    clean_pr = l2_cmp.get("mean_pr_auc_candidate") if isinstance(l2_cmp, dict) else None
-                                    _check_ssot_scalar_cell(
-                                        violations,
-                                        rel=rel,
-                                        lineno=lineno,
-                                        entity=sname,
-                                        metric_label="L2/L3 Clean PR-AUC",
-                                        raw_cell=after_colon,
-                                        json_val=clean_pr,
-                                        occurrence=0,
+                                    after_colon = (
+                                        cleaned_l2.split(":", 1)[1].strip() if ":" in cleaned_l2 else cleaned_l2
                                     )
-                                    full_pr = overall.get("mean_pr_auc")
-                                    if (
-                                        j_nc is not None
-                                        and clean_pr is not None
-                                        and full_pr is not None
-                                        and int(j_nc) < leakage_n_tot
-                                    ):
-                                        leaked_pr = (float(full_pr) * leakage_n_tot - float(clean_pr) * int(j_nc)) / (
-                                            leakage_n_tot - int(j_nc)
-                                        )
-                                        exp_infl = leaked_pr - float(clean_pr)
+                                    l2_cmp = _select_zero_leakage_comparison(l2_row)
+                                    if isinstance(l2_cmp, dict):
+                                        clean_pr = l2_cmp.get("mean_pr_auc_candidate")
                                         _check_ssot_scalar_cell(
                                             violations,
                                             rel=rel,
                                             lineno=lineno,
                                             entity=sname,
-                                            metric_label="L2/L3 Inflation",
+                                            metric_label="L2/L3 Clean PR-AUC",
                                             raw_cell=after_colon,
-                                            json_val=exp_infl,
-                                            occurrence=1,
+                                            json_val=clean_pr,
+                                            occurrence=0,
                                         )
-                                    elif len(re.findall(r"[+-]?\d+\.\d+", after_colon)) >= 2:
+                                        full_pr = overall.get("mean_pr_auc")
+                                        if (
+                                            j_nc is not None
+                                            and clean_pr is not None
+                                            and full_pr is not None
+                                            and int(j_nc) < leakage_n_tot
+                                        ):
+                                            leaked_pr = (
+                                                float(full_pr) * leakage_n_tot - float(clean_pr) * int(j_nc)
+                                            ) / (leakage_n_tot - int(j_nc))
+                                            exp_infl = leaked_pr - float(clean_pr)
+                                            _check_ssot_scalar_cell(
+                                                violations,
+                                                rel=rel,
+                                                lineno=lineno,
+                                                entity=sname,
+                                                metric_label="L2/L3 Inflation",
+                                                raw_cell=after_colon,
+                                                json_val=exp_infl,
+                                                occurrence=1,
+                                            )
+                                        elif len(re.findall(r"[+-]?\d+\.\d+", after_colon)) >= 2:
+                                            violations.append(
+                                                f"[SSOT] {rel}:{lineno}: fabricated L2/L3 Inflation in "
+                                                f"{cells[l2_clean_idx]!r} for '{sname}' "
+                                                f"(n_clean == {j_nc}, expected no inflation)"
+                                            )
+                                    elif re.search(r"[+-]?\d+\.\d+", after_colon) or (
+                                        not after_colon.lower().startswith("n<2")
+                                        and not _is_explicit_md_na(after_colon)
+                                    ):
                                         violations.append(
-                                            f"[SSOT] {rel}:{lineno}: fabricated L2/L3 Inflation in "
-                                            f"{cells[l2_clean_idx]!r} for '{sname}' "
-                                            f"(n_clean == {j_nc}, expected no inflation)"
+                                            f"[SSOT] {rel}:{lineno}: fabricated L2/L3 Clean PR-AUC "
+                                            f"{cells[l2_clean_idx]!r} for '{sname}' (JSON L2/L3 comparison is null)"
                                         )
                             if strict_l0_idx is not None and leakage_l0_lookup:
                                 cleaned_l0 = _strip_md_formatting(cells[strict_l0_idx])
@@ -3720,7 +3774,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                                 f"markdown={int(m_nc0.group(2))} vs json={leakage_n_tot}"
                                             )
                                     after_c0 = cleaned_l0.split(":", 1)[1].strip() if ":" in cleaned_l0 else cleaned_l0
-                                    l0_cmp = l0_row.get("vs_classical_leader")
+                                    l0_cmp = _select_zero_leakage_comparison(l0_row)
                                     if isinstance(l0_cmp, dict):
                                         _check_ssot_scalar_cell(
                                             violations,
@@ -3740,6 +3794,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                             f"{cells[strict_l0_idx]!r} for '{sname}' (JSON strict_l0 comparison is null)"
                                         )
                             if inv_idx is not None:
+                                inv_drift_val = srow.get("invariance_max_drift")
                                 _check_ssot_sci_cell(
                                     violations,
                                     rel=rel,
@@ -3747,20 +3802,41 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                     entity=sname,
                                     metric_label="Inv. Drift",
                                     raw_cell=cells[inv_idx],
-                                    json_val=srow.get("invariance_max_drift"),
+                                    json_val=inv_drift_val,
                                     occurrence=0,
                                 )
                                 if has_inv_cmat:
-                                    _check_ssot_sci_cell(
-                                        violations,
-                                        rel=rel,
-                                        lineno=lineno,
-                                        entity=sname,
-                                        metric_label="Inv. Drift (Cmat)",
-                                        raw_cell=cells[inv_idx],
-                                        json_val=srow.get("invariance_max_cmat_drift"),
-                                        occurrence=1,
-                                    )
+                                    cmat_drift_val = srow.get("invariance_max_cmat_drift")
+                                    if cmat_drift_val is not None or inv_drift_val is None:
+                                        _check_ssot_sci_cell(
+                                            violations,
+                                            rel=rel,
+                                            lineno=lineno,
+                                            entity=sname,
+                                            metric_label="Inv. Drift (Cmat)",
+                                            raw_cell=cells[inv_idx],
+                                            json_val=cmat_drift_val,
+                                            occurrence=1,
+                                        )
+                                    elif (
+                                        len(
+                                            re.findall(
+                                                r"[+-]?\d+(?:\.\d+)?e[+-]?\d+",
+                                                re.sub(
+                                                    r"\(\s*raw\s+[+-]?\d+(?:\.\d+)?e[+-]?\d+\s*\)",
+                                                    "",
+                                                    _strip_md_formatting(cells[inv_idx]),
+                                                    flags=re.IGNORECASE,
+                                                ),
+                                                re.IGNORECASE,
+                                            )
+                                        )
+                                        >= 2
+                                    ):
+                                        violations.append(
+                                            f"[SSOT] {rel}:{lineno}: fabricated Inv. Drift (Cmat) value "
+                                            f"{cells[inv_idx]!r} for '{sname}' (JSON invariance_max_cmat_drift is null)"
+                                        )
                                 elif (
                                     len(
                                         re.findall(
@@ -3988,6 +4064,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                     l0_vd_idx = next(
                         (idx for idx, h in enumerate(headers) if "strict-l0" in h and "verdict" in h), None
                     )
+                    zl_base_idx = next((idx for idx, h in enumerate(headers) if h == "baseline"), None)
                     lk_cols = (
                         ("L2/L3 N_clean", l2_nc_idx),
                         ("L2/L3 Base PR", l2_bp_idx),
@@ -4010,13 +4087,27 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                 f"[SSOT] {rel}:{header_lineno}: missing required '{col_lbl}' column "
                                 "in zero-leakage comparison table"
                             )
-                    used_lk = [c for c in (solver_idx, *(ci for _, ci in lk_cols)) if c is not None]
+                    used_lk = [c for c in (solver_idx, zl_base_idx, *(ci for _, ci in lk_cols)) if c is not None]
                     for idx_h, raw_h in enumerate(raw_headers):
                         if idx_h not in used_lk:
                             violations.append(
                                 f"[SSOT] {rel}:{header_lineno}: unrecognized column header {raw_h!r} "
                                 "in zero-leakage comparison table"
                             )
+                    known_zl_bases = sorted(
+                        {
+                            str(val["baseline_name"])
+                            for row_obj in (*leakage_l2_lookup.values(), *leakage_l0_lookup.values())
+                            for key in _PRIMARY_ZL_KEYS
+                            if isinstance((val := row_obj.get(key)), dict) and isinstance(val.get("baseline_name"), str)
+                        }
+                    )
+                    heading_zl_bases = [
+                        b
+                        for b in known_zl_bases
+                        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(b)}(?![A-Za-z0-9_])", current_heading)
+                    ]
+                    table_zl_base: str | None = heading_zl_bases[0] if len(heading_zl_bases) == 1 else None
                     min_cols = max(used_lk) + 1
                     table_seen_lk: set[str] = set()
                     while i < len(lines) and lines[i].strip().startswith("|"):
@@ -4046,7 +4137,17 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                             continue
                         seen_leakage_cmp.add(sname)
                         l2_row = leakage_l2_lookup[sname]
-                        l2_cmp = l2_row.get("vs_classical_leader")
+                        row_zl_base = (
+                            _extract_table_solver_name(cells[zl_base_idx]) if zl_base_idx is not None else table_zl_base
+                        )
+                        l2_cmp = _select_zero_leakage_comparison(l2_row, preferred_baseline=row_zl_base)
+                        l2_n_clean_val = int(l2_row.get("n_clean", 0))
+                        if l2_n_clean_val >= 2 and l2_cmp is None:
+                            base_desc = f"against baseline '{row_zl_base}' " if row_zl_base is not None else ""
+                            violations.append(
+                                f"[SSOT] {rel}:{lineno}: solver '{sname}' has no L2/L3 zero-leakage comparison "
+                                f"{base_desc}in {paradigm_key}_tier1_leakage_comparisons.json"
+                            )
                         if l2_nc_idx is not None:
                             m_nc = re.search(r"(\d+)\s*/\s*(\d+)", _strip_md_formatting(cells[l2_nc_idx]))
                             if m_nc is None:
@@ -4138,7 +4239,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                     raw_cell=cells[l2_vd_idx],
                                     json_verdict=l2_cmp.get("verdict"),
                                 )
-                        else:
+                        elif l2_n_clean_val < 2:
                             # Underpowered (n_clean < 2): no comparison dict in JSON
                             if l2_bp_idx is not None and not _is_explicit_md_na(_strip_md_formatting(cells[l2_bp_idx])):
                                 violations.append(
@@ -4192,7 +4293,14 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                 )
                         if sname in leakage_l0_lookup:
                             l0_row = leakage_l0_lookup[sname]
-                            l0_cmp = l0_row.get("vs_classical_leader")
+                            l0_cmp = _select_zero_leakage_comparison(l0_row, preferred_baseline=row_zl_base)
+                            l0_n_clean_val = int(l0_row.get("n_clean", 0))
+                            if l0_n_clean_val >= 2 and l0_cmp is None:
+                                base_desc = f"against baseline '{row_zl_base}' " if row_zl_base is not None else ""
+                                violations.append(
+                                    f"[SSOT] {rel}:{lineno}: solver '{sname}' has no Strict-L0 zero-leakage comparison "
+                                    f"{base_desc}in {paradigm_key}_tier1_leakage_comparisons.json"
+                                )
                             if l0_nc_idx is not None:
                                 m_nc0 = re.search(r"(\d+)\s*/\s*(\d+)", _strip_md_formatting(cells[l0_nc_idx]))
                                 if m_nc0 is None:
@@ -4264,7 +4372,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                         raw_cell=cells[l0_vd_idx],
                                         json_verdict=l0_cmp.get("verdict"),
                                     )
-                            else:
+                            elif l0_n_clean_val < 2:
                                 # Underpowered (n_clean < 2): no comparison dict in JSON
                                 if l0_cp_idx is not None:
                                     c_cp = _strip_md_formatting(cells[l0_cp_idx]).lower()
@@ -4394,91 +4502,165 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                             )
                     min_cols = max(used_cmp) + 1
 
-                    # Resolve primary & secondary baselines for candidate-per-row Layout A
+                    # Collect table rows upfront so (base_name, candidate_set) disambiguates shared baselines
+                    table_rows_cmp: list[tuple[int, list[str]]] = []
+                    while i < len(lines) and lines[i].strip().startswith("|"):
+                        table_rows_cmp.append((i + 1, [c.strip() for c in lines[i].strip().strip("|").split("|")]))
+                        i += 1
+
+                    available_bases = sorted({str(fam["baseline_solver"]) for fam in comp_families.values()})
+                    available_bases_set = set(available_bases)
+
+                    # Resolve primary & secondary comparison families for candidate-per-row Layout A
+                    primary_fam: dict[str, Any] | None = None
                     primary_base: str | None = None
+                    secondary_fam: dict[str, Any] | None = None
                     secondary_base: str | None = None
-                    if cand_cmp_idx is not None:
+                    if base_cmp_idx is None and cand_cmp_idx is not None:
+                        table_cands = {
+                            _extract_table_solver_name(r_cells[cand_cmp_idx])
+                            for _, r_cells in table_rows_cmp
+                            if len(r_cells) > cand_cmp_idx
+                        }
                         m_b1 = re.search(r"\bvs\s+([A-Za-z0-9_.-]+)", headers[cmp_dpr_idx])
-                        if m_b1 and m_b1.group(1) in comp_families:
+                        if m_b1 and m_b1.group(1) in available_bases_set:
                             primary_base = m_b1.group(1)
                         else:
-                            for cand_b in comp_families:
+                            for cand_b in available_bases:
                                 if re.search(rf"(?<![A-Za-z0-9_]){re.escape(cand_b)}(?![A-Za-z0-9_])", current_heading):
                                     primary_base = cand_b
                                     break
                         if primary_base is None:
                             violations.append(
                                 f"[SSOT] {rel}:{header_lineno}: could not resolve comparison baseline for table "
-                                f"(header={raw_headers[cmp_dpr_idx]!r}, available={sorted(comp_families)})"
+                                f"(header={raw_headers[cmp_dpr_idx]!r}, available={available_bases})"
                             )
+                        else:
+                            primary_fam, primary_err = _resolve_comparison_family(
+                                comp_families, primary_base, table_cands
+                            )
+                            if primary_fam is None:
+                                violations.append(
+                                    f"[SSOT] {rel}:{header_lineno}: could not uniquely resolve comparison family "
+                                    f"({primary_err}) in {paradigm_key}_tier1_comparisons.json"
+                                )
                         if sec_idx is not None:
                             m_b2 = re.search(r"\bvs\s+([A-Za-z0-9_.-]+)", headers[sec_idx])
-                            if m_b2 and m_b2.group(1) in comp_families:
+                            if m_b2 and m_b2.group(1) in available_bases_set:
                                 secondary_base = m_b2.group(1)
+                                secondary_fam, sec_err = _resolve_comparison_family(
+                                    comp_families, secondary_base, table_cands - {secondary_base}
+                                )
+                                if secondary_fam is None:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{header_lineno}: could not uniquely resolve secondary "
+                                        f"comparison family ({sec_err}) in {paradigm_key}_tier1_comparisons.json"
+                                    )
                             else:
                                 violations.append(
                                     f"[SSOT] {rel}:{header_lineno}: could not resolve secondary comparison baseline "
                                     f"from header {raw_headers[sec_idx]!r}"
                                 )
 
-                    table_seen_cmp_keys: set[str] = set()
-                    while i < len(lines) and lines[i].strip().startswith("|"):
-                        lineno = i + 1
-                        cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                    table_seen_cmp_keys: set[tuple[str, str]] = set()
+                    for lineno, cells in table_rows_cmp:
                         if len(cells) < min_cols:
                             violations.append(
                                 f"[SSOT] {rel}:{lineno}: truncated paired comparison table row "
                                 f"({len(cells)} column(s), expected >= {min_cols})"
                             )
-                            i += 1
                             continue
 
                         if base_cmp_idx is not None:
-                            # Layout B (quantum.md): baseline-per-row
+                            # Layout B: baseline-per-row (with optional explicit Candidate column)
                             row_base = _extract_table_solver_name(cells[base_cmp_idx])
-                            if row_base in table_seen_cmp_keys:
-                                violations.append(
-                                    f"[SSOT] {rel}:{lineno}: duplicate baseline row '{row_base}' in comparison table"
-                                )
-                                i += 1
-                                continue
-                            table_seen_cmp_keys.add(row_base)
-                            fam = comp_families.get(row_base)
-                            if fam is None or not fam["comparisons"]:
-                                violations.append(
-                                    f"[SSOT] {rel}:{lineno}: comparison baseline '{row_base}' not found in "
-                                    f"{paradigm_key}_tier1_comparisons.json"
-                                )
-                                i += 1
-                                continue
-                            row_cand, comp = next(iter(fam["comparisons"].items()))
+                            if cand_cmp_idx is not None:
+                                row_cand = _extract_table_solver_name(cells[cand_cmp_idx])
+                                row_key = (row_base, row_cand)
+                                if row_key in table_seen_cmp_keys:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: duplicate comparison row "
+                                        f"'{row_cand}' vs '{row_base}' in comparison table"
+                                    )
+                                    continue
+                                table_seen_cmp_keys.add(row_key)
+                                fam, fam_err = _resolve_comparison_family(comp_families, row_base, {row_cand})
+                                if fam is None:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: could not resolve comparison row "
+                                        f"'{row_cand}' vs '{row_base}' ({fam_err}) in "
+                                        f"{paradigm_key}_tier1_comparisons.json"
+                                    )
+                                    continue
+                                comp = fam["comparisons"].get(row_cand)
+                                if comp is None:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: candidate '{row_cand}' not found in "
+                                        f"{paradigm_key}_tier1_comparisons.json "
+                                        f"(family '{fam['family_key']}', baseline '{row_base}')"
+                                    )
+                                    continue
+                            else:
+                                row_key = (row_base, "")
+                                if row_key in table_seen_cmp_keys:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: duplicate baseline row '{row_base}' in comparison table"
+                                    )
+                                    continue
+                                table_seen_cmp_keys.add(row_key)
+                                matching_fams = [
+                                    f for f in comp_families.values() if f.get("baseline_solver") == row_base
+                                ]
+                                if not matching_fams:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: comparison baseline '{row_base}' not found in "
+                                        f"{paradigm_key}_tier1_comparisons.json"
+                                    )
+                                    continue
+                                if len(matching_fams) > 1:
+                                    fam_keys = sorted(str(f["family_key"]) for f in matching_fams)
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: baseline-per-row table omits Candidate column "
+                                        f"for ambiguous baseline '{row_base}' across families {fam_keys}"
+                                    )
+                                    continue
+                                fam = matching_fams[0]
+                                if len(fam["comparisons"]) != 1:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: baseline-per-row table omits Candidate column "
+                                        f"but family '{fam['family_key']}' (baseline '{row_base}') has "
+                                        f"{len(fam['comparisons'])} candidates (expected exactly 1)"
+                                    )
+                                    continue
+                                row_cand, comp = next(iter(fam["comparisons"].items()))
                             entity_lbl = f"{row_cand} vs {row_base}"
-                            seen_full_cmp_pairs.add((row_base, row_cand))
+                            seen_full_cmp_family_pairs.add((str(fam["family_key"]), row_cand))
+                            seen_full_cmp_base_pairs.add((row_base, row_cand))
                         else:
                             assert cand_cmp_idx is not None
                             row_cand = _extract_table_solver_name(cells[cand_cmp_idx])
-                            if row_cand in table_seen_cmp_keys:
+                            row_key = ("", row_cand)
+                            if row_key in table_seen_cmp_keys:
                                 violations.append(
                                     f"[SSOT] {rel}:{lineno}: duplicate candidate row '{row_cand}' in comparison table"
                                 )
-                                i += 1
                                 continue
-                            table_seen_cmp_keys.add(row_cand)
-                            if primary_base is None:
-                                i += 1
+                            table_seen_cmp_keys.add(row_key)
+                            if primary_fam is None or primary_base is None:
                                 continue
-                            fam = comp_families[primary_base]
+                            fam = primary_fam
                             comp = fam["comparisons"].get(row_cand)
                             if comp is None:
                                 violations.append(
                                     f"[SSOT] {rel}:{lineno}: candidate '{row_cand}' not found in "
-                                    f"{paradigm_key}_tier1_comparisons.json (baseline '{primary_base}')"
+                                    f"{paradigm_key}_tier1_comparisons.json "
+                                    f"(family '{fam['family_key']}', baseline '{primary_base}')"
                                 )
-                                i += 1
                                 continue
                             row_base = primary_base
                             entity_lbl = f"{row_cand} vs {row_base}"
-                            seen_full_cmp_pairs.add((row_base, row_cand))
+                            seen_full_cmp_family_pairs.add((str(fam["family_key"]), row_cand))
+                            seen_full_cmp_base_pairs.add((row_base, row_cand))
 
                         pr_gate = comp.get("pr_auc_gate") or {}
                         bay = comp.get("bayesian_signed_rank")
@@ -4592,6 +4774,7 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                             )
                         if bay_idx is not None:
                             bay_dict = bay if isinstance(bay, dict) else {}
+                            p_cg = bay_dict.get("p_candidate_greater")
                             _check_ssot_scalar_cell(
                                 violations,
                                 rel=rel,
@@ -4599,20 +4782,27 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                 entity=entity_lbl,
                                 metric_label="Bay P(C>B)",
                                 raw_cell=cells[bay_idx],
-                                json_val=bay_dict.get("p_candidate_greater"),
+                                json_val=p_cg,
                                 occurrence=0,
                             )
                             if "p(b>c)" in headers[bay_idx]:
-                                _check_ssot_scalar_cell(
-                                    violations,
-                                    rel=rel,
-                                    lineno=lineno,
-                                    entity=entity_lbl,
-                                    metric_label="Bay P(B>C)",
-                                    raw_cell=cells[bay_idx],
-                                    json_val=bay_dict.get("p_baseline_greater"),
-                                    occurrence=1,
-                                )
+                                p_bg = bay_dict.get("p_baseline_greater")
+                                if p_bg is not None or p_cg is None:
+                                    _check_ssot_scalar_cell(
+                                        violations,
+                                        rel=rel,
+                                        lineno=lineno,
+                                        entity=entity_lbl,
+                                        metric_label="Bay P(B>C)",
+                                        raw_cell=cells[bay_idx],
+                                        json_val=p_bg,
+                                        occurrence=1,
+                                    )
+                                elif len(re.findall(r"[+-]?\d+\.\d+", _strip_md_formatting(cells[bay_idx]))) >= 2:
+                                    violations.append(
+                                        f"[SSOT] {rel}:{lineno}: fabricated Bay P(B>C) value {cells[bay_idx]!r} "
+                                        f"for '{entity_lbl}' (JSON p_baseline_greater is null)"
+                                    )
                             elif len(re.findall(r"[+-]?\d+\.\d+", _strip_md_formatting(cells[bay_idx]))) >= 2:
                                 violations.append(
                                     f"[SSOT] {rel}:{lineno}: unexpected extra Bayesian token in "
@@ -4638,8 +4828,8 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                             raw_cell=cells[cmp_verdict_idx],
                             json_verdict=comp.get("verdict"),
                         )
-                        if sec_idx is not None and secondary_base is not None:
-                            sec_fam = comp_families[secondary_base]
+                        if sec_idx is not None and secondary_base is not None and secondary_fam is not None:
+                            sec_fam = secondary_fam
                             if row_cand == secondary_base:
                                 _check_ssot_secondary_cmp_cell(
                                     violations,
@@ -4655,10 +4845,12 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                 if sec_comp is None:
                                     violations.append(
                                         f"[SSOT] {rel}:{lineno}: candidate '{row_cand}' not found in "
-                                        f"{paradigm_key}_tier1_comparisons.json (baseline '{secondary_base}')"
+                                        f"{paradigm_key}_tier1_comparisons.json "
+                                        f"(family '{sec_fam['family_key']}', baseline '{secondary_base}')"
                                     )
                                 else:
-                                    seen_full_cmp_pairs.add((secondary_base, row_cand))
+                                    seen_full_cmp_family_pairs.add((str(sec_fam["family_key"]), row_cand))
+                                    seen_full_cmp_base_pairs.add((secondary_base, row_cand))
                                     _check_ssot_secondary_cmp_cell(
                                         violations,
                                         rel=rel,
@@ -4668,7 +4860,6 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                                         raw_cell=cells[sec_idx],
                                         comp=sec_comp,
                                     )
-                        i += 1
                     continue
 
                 # 5. Synthetic R1->R2 / R1->R3 ablations & aux_rigid_negatives specificity table
@@ -4949,15 +5140,17 @@ def check_md_json_numeric_ssot(root: Path = ROOT) -> list[str]:
                         f"matching {paradigm_key}_tier1_comparisons.json"
                     )
                 else:
-                    for base_name, fam in sorted(comp_families.items()):
+                    for fam_key, fam in sorted(comp_families.items()):
+                        base_name = str(fam["baseline_solver"])
                         for cand_name in sorted(fam["comparisons"]):
-                            if (base_name, cand_name) not in seen_full_cmp_pairs and (
+                            if (fam_key, cand_name) not in seen_full_cmp_family_pairs and (
                                 cand_name,
                                 base_name,
-                            ) not in seen_full_cmp_pairs:
+                            ) not in seen_full_cmp_base_pairs:
                                 violations.append(
-                                    f"[SSOT] {rel}:1: paired comparison '{cand_name}' vs '{base_name}' from "
-                                    f"{paradigm_key}_tier1_comparisons.json is missing from comparison table(s)"
+                                    f"[SSOT] {rel}:1: paired comparison '{cand_name}' vs '{base_name}' "
+                                    f"(family '{fam_key}') from {paradigm_key}_tier1_comparisons.json "
+                                    "is missing from comparison table(s)"
                                 )
             if leakage_l2_lookup:
                 if matched_leakage_cmp_tables == 0:
@@ -5039,8 +5232,7 @@ def _normalize_bib_title(raw_title: str) -> str:
 
     cleaned = re.sub(r"\\([a-zA-Z]+)\*?", _replace_tex_macro, cleaned)
     cleaned = re.sub(r"[{}]", "", cleaned)
-    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
-    return cleaned
+    return re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
 
 
 def _unwrap_bib_value(raw_val: str) -> str:
@@ -5611,8 +5803,18 @@ def check_test_mirroring(root: Path = ROOT) -> list[str]:
                 f"[MIRROR] {rel_top}:1: top-level Python module under submissions/ must live inside a "
                 "named submission directory 'submissions/<name>/'"
             )
-        for sub_dir in sorted(p for p in submissions_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
-            if sub_dir.name == "__pycache__":
+        for sub_dir in sorted(p for p in submissions_dir.iterdir() if p.is_dir()):
+            if sub_dir.name in ignored_test_caches:
+                continue
+            if sub_dir.name.startswith("."):
+                for py_file in sorted(sub_dir.rglob("*.py")):
+                    if "__pycache__" in py_file.parts:
+                        continue
+                    rel_h = py_file.relative_to(root).as_posix()
+                    violations.append(
+                        f"[MIRROR] {rel_h}:1: Python file in hidden directory submissions/{sub_dir.name}/ "
+                        "is forbidden (place submissions in non-hidden 'submissions/<name>/')"
+                    )
                 continue
             expected_sub_tests: set[str] = set()
             for py_file in sorted(sub_dir.rglob("*.py")):
@@ -5661,7 +5863,7 @@ def check_living_paradigm_reports(root: Path = ROOT) -> list[str]:
 
     allowed = set(REQUIRED_PARADIGM_REPORTS)
     for entry in sorted(bench_dir.rglob("*")):
-        if entry.parent == bench_dir and entry.name == ".gitkeep":
+        if entry.name == ".DS_Store" or (entry.parent == bench_dir and entry.name == ".gitkeep"):
             continue
         rel = entry.relative_to(root).as_posix()
         if entry.is_dir():

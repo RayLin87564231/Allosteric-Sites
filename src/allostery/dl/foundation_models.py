@@ -25,6 +25,7 @@ Every external Python environment runs strictly inside a fresh
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -518,7 +519,6 @@ sys.modules["torch_cluster"] = _tc
 payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 out_path = Path(sys.argv[2])
 sys.path.insert(0, payload["repo_root"])
-sys.path.insert(0, str(Path(payload["repo_root"]) / "tutorial"))
 
 import esm  # noqa: E402
 from unisite.data import residue_constants  # noqa: E402
@@ -582,8 +582,11 @@ out_path.write_text(json.dumps({"chain_probs": chain_probs}), encoding="utf-8")
 """
 )
 
-_SEQ2POCKET_WORKER_SCRIPT = r"""
+_SEQ2POCKET_WORKER_SCRIPT = (
+    r"""from __future__ import annotations
+
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -597,7 +600,6 @@ if not hasattr(_esm_mod, "RotaryEmbedding") and hasattr(_esm_mod, "EsmRotaryEmbe
 payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 out_path = Path(sys.argv[2])
 sys.path.insert(0, payload["repo_root"])
-sys.path.insert(0, str(Path(payload["repo_root"]) / "tutorial"))
 
 import run_seq2pocket as s2p  # noqa: E402
 from finetuning_utils import FinetuneESM  # noqa: E402, F401
@@ -617,6 +619,10 @@ gbs_model.eval()
 esm_standalone.eval()
 # Enforce deterministic eval() mode (no stochastic inference dropout)
 smoother.eval()
+"""
+    + "\n"
+    + inspect.getsource(apply_seq2pocket_smoothing_gate)
+    + r"""
 
 def _predict_unpadded(seq_str, model, tok, dev):
     # Mathematically identical to s2p.compute_prediction without 1024-token <pad> waste
@@ -653,7 +659,7 @@ for ch in payload["chains"]:
     thr = float(getattr(s2p, "DECISION_THRESHOLD", 0.7))
     sm_thr = float(getattr(s2p, "SMOOTHING_DECISION_THRESHOLD", 0.4))
     pos_idx = np.where(probs > thr)[0]
-    out_p = probs.copy()
+    smoother_probs = [None] * L
     if pos_idx.size > 0:
         for i in range(L):
             if probs[i] > thr:
@@ -668,13 +674,18 @@ for ch in payload["chains"]:
                 device=device,
             )
             with torch.no_grad():
-                p_sm = float(torch.sigmoid(smoother(concat).squeeze()).item())
-            if p_sm > sm_thr and p_sm > out_p[i]:
-                out_p[i] = p_sm
+                smoother_probs[i] = float(torch.sigmoid(smoother(concat).squeeze()).item())
+    out_p = apply_seq2pocket_smoothing_gate(
+        probs,
+        smoother_probs,
+        decision_threshold=thr,
+        smoothing_threshold=sm_thr,
+    )
     chain_probs.append([float(v) for v in out_p])
 
 out_path.write_text(json.dumps({"chain_probs": chain_probs}), encoding="utf-8")
 """
+)
 
 
 class UniSite1DSolver:
@@ -749,9 +760,17 @@ class UniSite1DSolver:
             prefix="unisite1d_",
         )
 
+        chain_probs = result["chain_probs"]
+        if len(chain_probs) != len(chains):
+            raise RuntimeError(f"UniSite-1D chain count mismatch: expected {len(chains)}, got {len(chain_probs)}")
         scores = np.zeros(n, dtype=np.float64)
-        for ch, probs in zip(chains, result["chain_probs"]):
-            for orig_idx, val in zip(ch["orig_indices"], probs):
+        for ch, probs in zip(chains, chain_probs, strict=True):
+            if len(probs) != len(ch["orig_indices"]):
+                raise RuntimeError(
+                    f"UniSite-1D length mismatch on chain {ch['chain']}: "
+                    f"expected {len(ch['orig_indices'])}, got {len(probs)}"
+                )
+            for orig_idx, val in zip(ch["orig_indices"], probs, strict=True):
                 scores[int(orig_idx)] = float(val) if math.isfinite(float(val)) else 0.0
 
         return SolverOutput(
@@ -861,9 +880,17 @@ class Seq2PocketSolver:
             prefix="seq2pocket_",
         )
 
+        chain_probs = result["chain_probs"]
+        if len(chain_probs) != len(chains):
+            raise RuntimeError(f"Seq2Pocket chain count mismatch: expected {len(chains)}, got {len(chain_probs)}")
         scores = np.zeros(n, dtype=np.float64)
-        for ch, probs in zip(chains, result["chain_probs"]):
-            for orig_idx, val in zip(ch["orig_indices"], probs):
+        for ch, probs in zip(chains, chain_probs, strict=True):
+            if len(probs) != len(ch["orig_indices"]):
+                raise RuntimeError(
+                    f"Seq2Pocket length mismatch on chain {ch['chain']}: "
+                    f"expected {len(ch['orig_indices'])}, got {len(probs)}"
+                )
+            for orig_idx, val in zip(ch["orig_indices"], probs, strict=True):
                 scores[int(orig_idx)] = float(val) if math.isfinite(float(val)) else 0.0
 
         return SolverOutput(

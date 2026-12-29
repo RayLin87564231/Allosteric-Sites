@@ -1053,7 +1053,6 @@ class BondToBondBagPypeSolver:
                 "se3_canonicalized": self._canonicalize,
                 "raw_native_se3_drift": {"1BTL": 0.69},
                 "r3_compatible": False,
-                "timeout_sec": resolve_solver_timeout_sec(self.timeout_sec),
             },
             version="0.3.0",
         )

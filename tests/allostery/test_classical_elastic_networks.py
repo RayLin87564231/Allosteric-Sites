@@ -15,7 +15,6 @@ from scipy.linalg import eigh
 from allostery._shared import (
     REPO_ROOT,
     biophys_python_path,
-    degrade_structure_to_r3,
 )
 from allostery.classical import (
     CLASSICAL_ABLATION_SOLVER_REGISTRY,
@@ -42,6 +41,7 @@ from evalpipe.hygiene import (
     CleanedStructure,
     GraphBundle,
     build_structural_graph,
+    downgrade_structure_to_r3_synthetic,
     load_and_clean_structure,
 )
 from evalpipe.models import ResidueInfo, ResolutionTier
@@ -93,7 +93,7 @@ def test_essa_prody_r3_unsupported_raises_runtime_error(
     make_synthetic_protein: Callable[..., tuple[CleanedStructure, GraphBundle, list[str]]],
 ) -> None:
     struct, _, ortho_keys = make_synthetic_protein(n_res=16)
-    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
     solver = ESSAProDySolver()
     assert solver.metadata.r3_policy == "unsupported"
     assert solver.metadata.hyperparameters.get("r3_compatible") is False
@@ -564,7 +564,7 @@ def _make_cyclic_homo_oligomer(
     n = len(residues)
     return CleanedStructure(
         pdb_id=f"SYN_C{n_fold}",
-        cif_path=Path(f"syn_c{n_fold}.cif"),
+        cif_path=f"syn_c{n_fold}.cif",
         chains=chain_labels,
         method="X-RAY DIFFRACTION",
         resolution_A=1.8,
@@ -577,7 +577,7 @@ def _make_cyclic_homo_oligomer(
         ca_coords=ca_arr,
         cb_coords=cb_arr,
         rsasa_array=np.full(n, 0.5, dtype=np.float64),
-        ca_neighbors_10a_array=np.full(n, 6, dtype=np.int32),
+        ca_neighbors_10a_array=np.full(n, 6, dtype=np.int64),
         z_b_array=np.zeros(n, dtype=np.float64),
         ca_dmat=dmat,
         key_to_idx={r.key: i for i, r in enumerate(residues)},

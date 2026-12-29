@@ -14,7 +14,6 @@ import pytest
 from allostery._shared import (
     REPO_ROOT,
     biophys_python_path,
-    degrade_structure_to_r3,
     resolve_tool,
     write_cleaned_pdb,
 )
@@ -31,7 +30,13 @@ from allostery.classical.cavity_geometry import (
     parse_pykvfinder_output_json,
 )
 from allostery.interface import AllostericSolver, SolverOutput
-from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph, load_and_clean_structure
+from evalpipe.hygiene import (
+    CleanedStructure,
+    GraphBundle,
+    build_structural_graph,
+    downgrade_structure_to_r3_synthetic,
+    load_and_clean_structure,
+)
 from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
@@ -220,7 +225,6 @@ def test_pykvfinder_and_autosite_mocked_subprocess(
                 {
                     "ncav": 1,
                     "volume": {"KAA": 25.0},
-                    "avg_depth": {"KAA": 1.0},
                     "residues": {"KAA": [["11", "A", "LEU"]]},
                 }
             ),
@@ -251,7 +255,10 @@ def test_pykvfinder_and_autosite_mocked_subprocess(
 
     monkeypatch.setattr(subprocess, "run", _fake_as_run)
     out_as = AutoSiteSolver(prepare_receptor_bin=fake_bin, autosite_bin=fake_bin).solve(struct, graph, ortho)
+    assert out_as.connectivity_matrix is None
     assert len(out_as.residue_scores) == 6
+    assert np.all(np.isfinite(out_as.residue_scores))
+    assert max(out_as.residue_scores) == pytest.approx(22.5)
 
     # 3. Verify canonicalize_se3=False forwards preserve_order=True to write_cleaned_pdb
     observed_preserve: list[bool] = []
@@ -282,9 +289,13 @@ def _fpocket_ghecom_available() -> bool:
         return False
 
 
-def _pykv_autosite_available() -> bool:
+def _cavity_solver_tools_available(solver_cls: type[Any]) -> bool:
     try:
-        return biophys_python_path().exists() and adfr_tool_path("autosite").exists()
+        if solver_cls is PyKVFinderSolver:
+            return biophys_python_path().exists()
+        if solver_cls is AutoSiteSolver:
+            return adfr_tool_path("prepare_receptor").exists() and adfr_tool_path("autosite").exists()
+        return False
     except FileNotFoundError:
         return False
 
@@ -301,7 +312,10 @@ def test_real_fpocket_and_ghecom_on_tier1_sample_with_invariance_and_r3() -> Non
         key=lambda e: e["n_residues_apo"],
     )
     entry = BenchmarkEntry.model_validate(entry_dict)
-    struct = load_and_clean_structure(REPO_ROOT / entry.apo_cif_path, entry.apo_chains)
+    cif_path = REPO_ROOT / entry.apo_cif_path
+    if not cif_path.exists():
+        pytest.skip(f"Missing benchmark structure: {entry.apo_cif_path}")
+    struct = load_and_clean_structure(cif_path, entry.apo_chains)
     graph = build_structural_graph(struct)
 
     for solver in (FPocketVolumeSolver(), GHECOMSolver()):
@@ -312,7 +326,7 @@ def test_real_fpocket_and_ghecom_on_tier1_sample_with_invariance_and_r3() -> Non
         inv = run_se3_permutation_invariance_check(solver, struct, graph, entry, scores, seed=42)
         assert inv["passed"] is True, f"{solver.metadata.solver_name} failed invariance: {inv}"
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     for r3_fail in (FPocketVolumeSolver(), GHECOMSolver()):
         with pytest.raises(RuntimeError):
             r3_fail.solve(s_r3, g_r3, entry.orthosteric_residues, seed=42)
@@ -325,8 +339,8 @@ def test_real_pykvfinder_and_autosite_se3_permutation_invariance(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
 ) -> None:
-    if not _pykv_autosite_available():
-        pytest.skip("External pyKVFinder/AutoSite toolchains not installed in .tools/")
+    if not _cavity_solver_tools_available(solver_cls):
+        pytest.skip(f"External toolchain for {solver_cls.__name__} not installed in .tools/")
     struct, graph, ortho = reference_structure_r1
 
     solver = solver_cls()

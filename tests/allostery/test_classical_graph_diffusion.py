@@ -17,7 +17,6 @@ from allostery._shared import (
     REPO_ROOT,
     biophys_python_path,
     canonicalize_se3_structure,
-    degrade_structure_to_r3,
     write_cleaned_pdb,
 )
 from allostery.classical import (
@@ -45,7 +44,7 @@ from allostery.classical.graph_diffusion import (
     _compute_bond_to_bond_track_a,
 )
 from allostery.interface import AllostericSolver, SolverOutput
-from evalpipe.hygiene import GraphBundle
+from evalpipe.hygiene import GraphBundle, downgrade_structure_to_r3_synthetic
 from evalpipe.models import ResolutionTier
 
 # ---------------------------------------------------------------------------
@@ -74,7 +73,7 @@ def test_write_cleaned_pdb_ter_chain_remap_and_bijection(
     assert len({(d["pdb_chain"], d["resseq"], d["icode"]) for d in res_map_a}) == len(struct.residues)
     assert {d["key"] for d in res_map_a} == {r.key for r in struct.residues}
 
-    # Permutation invariance of PDB ordering (with pure permutation, no rotation)
+    # SE(3) + permutation invariance of PDB residue ordering
     perm_struct, _, _ = se3_permute(struct, graph, seed=42)
     pdb_b = tmp_path / "b.pdb"
     res_map_b = write_cleaned_pdb(perm_struct, pdb_b)
@@ -171,9 +170,9 @@ def test_conditional_quantile_score_removes_exponential_decay_and_perm_invariant
     assert float(np.max(np.abs(p2 - p1))) <= 1e-12
 
 
-def test_degrade_structure_to_r3(make_synthetic_protein: Any) -> None:
+def test_downgrade_structure_to_r3_synthetic(make_synthetic_protein: Any) -> None:
     struct, _, _ = make_synthetic_protein(n_res=12)
-    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=1.0)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct, beta=1.0)
     assert r3_struct.resolution_tier == ResolutionTier.R3
     assert r3_struct.b_factor_valid is False
     assert np.allclose(r3_struct.z_b_array, 0.0)
@@ -397,7 +396,7 @@ def test_qdgp_saarinen_exact_ctqw_non_mutation_and_r3_native(
     assert np.all(np.isfinite(out_empty.residue_scores))
 
     # Tier R3 native execution
-    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
     out_r3 = SolverOutput.model_validate(solver.solve(r3_struct, r3_graph, ortho_keys, seed=42))
     assert len(out_r3.residue_scores) == len(r3_struct.residues)
     assert float(np.std(out_r3.residue_scores)) > 0.0
@@ -405,13 +404,14 @@ def test_qdgp_saarinen_exact_ctqw_non_mutation_and_r3_native(
 
 def test_bagpype_r3_unsupported_raises_runtime_error(make_synthetic_protein: Any) -> None:
     struct, _, ortho_keys = make_synthetic_protein(n_res=16)
-    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
     solver = BondToBondBagPypeSolver()
     assert solver.metadata.r3_policy == "unsupported"
     assert solver.metadata.uses_se3_canonicalization is True
     assert solver.metadata.raw_native_se3_drift == pytest.approx(0.69)
     assert solver.metadata.hyperparameters["r3_compatible"] is False
     assert solver.metadata.hyperparameters["exclude_source_edges"] is True
+    assert "timeout_sec" not in solver.metadata.hyperparameters
     with pytest.raises(RuntimeError, match="R3"):
         solver.solve(r3_struct, r3_graph, ortho_keys)
 
@@ -433,7 +433,7 @@ def test_bagpype_insertion_code_parsing_and_preserve_order(
         assert (int(m.group(1)), m.group(2)) == exp
 
     struct, graph, _ = make_synthetic_protein(n_res=6)
-    # Give residue 2 an insertion code ('100A') and reverse structure order to test preserve_order
+    # Give residue 2 an insertion code ('100A') and verify preserve_order=True is forwarded
     struct.residues[2] = struct.residues[2].model_copy(
         update={"auth_seq_id": 100, "ins_code": "A", "key": f"{struct.residues[2].chain}:100A"}
     )

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import json
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -10,7 +13,7 @@ import numpy as np
 import pytest
 
 from allostery._ml_runtime import ml_env_python, ml_tool_path
-from allostery._shared import degrade_structure_to_r3, write_sequential_cleaned_pdb
+from allostery._shared import write_cleaned_pdb
 from allostery.dl import (
     DEEP_LEARNING_SOLVER_REGISTRY,
     DEEP_LEARNING_SOLVERS,
@@ -29,7 +32,7 @@ from allostery.dl.foundation_models import (
     parse_af2bind_payload,
 )
 from allostery.interface import AllostericSolver
-from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.hygiene import CleanedStructure, GraphBundle, downgrade_structure_to_r3_synthetic
 
 
 @pytest.mark.parametrize(
@@ -88,8 +91,28 @@ def test_seq2pocket_smoothing_gate_never_promotes_below_threshold() -> None:
     smooth = np.array([0.35, 0.40, 0.65, 0.55, 0.4001], dtype=np.float64)
     gated = apply_seq2pocket_smoothing_gate(base, smooth, smoothing_threshold=0.4)
     assert gated.tolist() == pytest.approx([0.10, 0.20, 0.65, 0.80, 0.4001])
+    ast.parse(fm._SEQ2POCKET_WORKER_SCRIPT)
+    assert "def apply_seq2pocket_smoothing_gate(" in fm._SEQ2POCKET_WORKER_SCRIPT
     assert "SMOOTHING_DECISION_THRESHOLD" in fm._SEQ2POCKET_WORKER_SCRIPT
-    assert "p_sm > sm_thr and p_sm > out_p[i]" in fm._SEQ2POCKET_WORKER_SCRIPT
+    assert "out_p = apply_seq2pocket_smoothing_gate(" in fm._SEQ2POCKET_WORKER_SCRIPT
+
+
+@pytest.mark.parametrize("solver_cls", [UniSite1DSolver, Seq2PocketSolver])
+def test_unisite1d_and_seq2pocket_validate_chain_and_residue_lengths(
+    monkeypatch: pytest.MonkeyPatch,
+    solver_cls: type[Any],
+    make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
+) -> None:
+    """UniSite1DSolver and Seq2PocketSolver fail fast on chain-count or per-chain length mismatch."""
+    struct, graph = make_two_chain_structure()
+
+    monkeypatch.setattr(fm, "run_python_worker", lambda *a, **kw: {"chain_probs": [[0.5, 0.5, 0.5, 0.5]]})
+    with pytest.raises(RuntimeError, match="chain count mismatch"):
+        solver_cls().solve(struct, graph, [])
+
+    monkeypatch.setattr(fm, "run_python_worker", lambda *a, **kw: {"chain_probs": [[0.5, 0.5], [0.5, 0.5]]})
+    with pytest.raises(RuntimeError, match="length mismatch"):
+        solver_cls().solve(struct, graph, [])
 
 
 def test_af2bind_metadata_r3_rejection_and_offline_parser(
@@ -122,15 +145,24 @@ def test_af2bind_metadata_r3_rejection_and_offline_parser(
     assert "upstream_layer_c_sidechain_note" in meta.hyperparameters
     assert "backbone_pretraining_cutoff" in meta.hyperparameters
     assert "attempt_8_2k_lam0-03.zip" not in meta.hyperparameters["checkpoint_sha256"]
-    assert all(not k.startswith("d2_") for k in meta.hyperparameters)
+    assert {
+        "tool",
+        "citation",
+        "mask_sidechains",
+        "bait_sequence",
+        "ensemble_folds",
+        "af2_deterministic_flags",
+        "max_joint_residues",
+        "canonicalized_for_se3",
+    } <= set(meta.hyperparameters)
     assert solver._timeout_sec is None
 
     struct, _graph = make_two_chain_structure()
-    r3_struct, r3_graph = degrade_structure_to_r3(struct)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct)
     with pytest.raises(RuntimeError, match=r"Tier R3|R1/R2"):
         solver.solve(r3_struct, r3_graph, [])
 
-    rmap = write_sequential_cleaned_pdb(struct, tmp_path / "af2.pdb", ter_on_breaks=False)
+    rmap = write_cleaned_pdb(struct, tmp_path / "af2.pdb", sequential_resseq=True, ter_on_breaks=False)
     pdb_chains = list(dict.fromkeys(str(e["pdb_chain"]) for e in rmap))
     assert pdb_chains == ["A", "B"]
     assert len(rmap) == len(struct.residues)
@@ -154,9 +186,6 @@ def test_af2bind_xla_env_and_preserve_order_hygiene(
     make_two_chain_structure: Callable[..., tuple[CleanedStructure, GraphBundle]],
 ) -> None:
     """AF2BIND propagates XLA determinism/memory env flags and preserve_order."""
-    import json
-    import subprocess
-
     struct, graph = make_two_chain_structure(r3_ca_only=False)
     fake_py = tmp_path / "envs" / "af2bind" / "bin" / "python"
     fake_py.parent.mkdir(parents=True)
@@ -240,7 +269,7 @@ def test_sliding_windows_short_and_long_chains() -> None:
 
 
 @pytest.mark.requires_structures
-def test_real_bindembed21_layer_b_invariance_and_r3(
+def test_real_bindembed21_reference_r1_invariance_and_r3(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     assert_se3_invariance: Callable[..., np.ndarray],
 ) -> None:
@@ -252,14 +281,14 @@ def test_real_bindembed21_layer_b_invariance_and_r3(
     assert float(np.min(orig)) >= 0.0
     assert float(np.max(orig)) <= 1.0
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     out_r3 = solver.solve(s_r3, g_r3, [], seed=42)
     r3_arr = np.asarray(out_r3.residue_scores, dtype=np.float64)
     assert float(np.max(np.abs(orig - r3_arr))) <= 1e-6
 
 
 @pytest.mark.requires_structures
-def test_real_cryptobench_layer_b_invariance_and_r3(
+def test_real_cryptobench_reference_r1_invariance_and_r3(
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
     assert_se3_invariance: Callable[..., np.ndarray],
 ) -> None:
@@ -271,7 +300,7 @@ def test_real_cryptobench_layer_b_invariance_and_r3(
     assert float(np.min(orig)) >= 0.0
     assert float(np.max(orig)) <= 1.0
 
-    s_r3, g_r3 = degrade_structure_to_r3(struct)
+    s_r3, g_r3 = downgrade_structure_to_r3_synthetic(struct)
     out_r3 = solver.solve(s_r3, g_r3, [], seed=42)
     r3_arr = np.asarray(out_r3.residue_scores, dtype=np.float64)
     assert float(np.max(np.abs(orig - r3_arr))) <= 1e-6

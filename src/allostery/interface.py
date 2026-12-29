@@ -3,7 +3,7 @@
 Every solver across ``allostery`` (all 5 MECE paradigms: ``classical``,
 ``traditional_ml``, ``deep_learning``, ``quantum``, and ``hybrid`` plus
 ``sanity_control``) MUST implement ``AllostericSolver`` and return a validated
-``SolverOutput`` so it can be evaluated blindly through ``evalpipe 0.6.0``
+``SolverOutput`` so it can be evaluated blindly through ``evalpipe 0.6.1``
 (Protocol v3.5).
 
 Canonical definitions live in ``evalpipe.contract`` to preserve strict one-way

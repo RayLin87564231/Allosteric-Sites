@@ -16,9 +16,6 @@ from allostery.registry import (
     list_solvers,
 )
 
-HYBRID_HCC_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CC")
-HYBRID_HCM_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CM")
-HYBRID_HCD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CD")
 HYBRID_HMD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-MD")
 HYBRID_HCMD_SOLVERS: tuple[str, ...] = list_solvers("hybrid", hybrid_subtype="H-CMD")
 HYBRID_ACTIVE_SOLVERS: tuple[str, ...] = list_solvers("hybrid")
@@ -30,10 +27,7 @@ globals().update(_SOLVER_CLASSES)
 __all__ = sorted(
     [
         "HYBRID_ACTIVE_SOLVERS",
-        "HYBRID_HCC_SOLVERS",
-        "HYBRID_HCD_SOLVERS",
         "HYBRID_HCMD_SOLVERS",
-        "HYBRID_HCM_SOLVERS",
         "HYBRID_HMD_SOLVERS",
         "HYBRID_SOLVER_REGISTRY",
         *_SOLVER_CLASSES,

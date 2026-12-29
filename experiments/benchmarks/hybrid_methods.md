@@ -1,6 +1,6 @@
 # Hybrid Methods (5-Paradigm Formal Hybrid Lattice) — Benchmark Report (`evalpipe Protocol v3.5`, `v1.3`)
 
-> **Status:** `V1.3_LOCKED` (`HARNESS_VERSION = 0.6.0` | `Protocol v3.5` | schema `v4.0.0` | `7 / 7` Active Solvers `27/27 ok` & `SE(3) + Permutation` Invariant | `taxonomy_group = "hybrid"` across `H-CC`, `H-CM`, `H-CD`, `H-MD`, `H-CMD` | `m_global = 42`)  
+> **Status:** `V1.3_LOCKED` (`HARNESS_VERSION = 0.6.1` | `Protocol v3.5` | schema `v4.0.0` | `7 / 7` Active Solvers `27/27 ok` & `SE(3) + Permutation` Invariant | `taxonomy_group = "hybrid"` across `H-CC`, `H-CM`, `H-CD`, `H-MD`, `H-CMD` | `m_global = 42`)  
 > **Scope & Artifacts:** **7 active Hybrid** solvers spanning five subtypes of the 12-value Protocol `v3.5` hybrid lattice: **`H-CC`** zero-ML Classical+Classical (`apop`, `essa_fpocket`), **`H-CM`** Classical+Traditional ML (`allopred`), **`H-CD`** Classical+Deep Learning (`deeppocket`), **`H-MD`** Traditional ML+Deep Learning (`ifsite`), and 3-way **`H-CMD`** Classical+ML+DL (**`deepallo`** and forensically reclassified **`mef_allosite`**; learned hybrids share runtime helpers in [_ml_runtime.py](../../src/allostery/_ml_runtime.py)). *(Note: `0 / 70` peer-reviewed Quantum-Hybrid `H-*Q` papers globally ship reproducible pretrained checkpoints; see [quantum.md](quantum.md), [quantum_solution_roadmap.md](../research/quantum_solution_roadmap.md), and [negative_results.md](../negative_results.md) `NR-008`.)* Evaluated on locked `v1.3` `tier1_dev` (`n = 27`: `17` preformed, `10` cryptic [`37.0%`]; `eval_mode = full`, `beta = 0.5`, `seed = 42`, `0` holdout access), `aux_rigid_negatives` (`n = 11`), and `aux_kinase_allostery` (`n = 18`) via [scripts/run_benchmarks.py](../../scripts/run_benchmarks.py). Results: [summary](../results/hybrid_tier1_summary.json) · [comparisons](../results/hybrid_tier1_comparisons.json) · [leakage comparisons](../results/hybrid_tier1_leakage_comparisons.json) · [ablations](../results/hybrid_tier1_ablations.json) · [specificity](../results/hybrid_aux_rigid_specificity.json) · [aux kinase](../results/hybrid_aux_kinase_summary.json) · [cross-paradigm hub](../README.md) · [protocol](../../docs/protocol/evaluation_protocol.md) · [negative results](../negative_results.md).
 
 ---
@@ -51,11 +51,11 @@ Verbatim from [hybrid_tier1_summary.json](../results/hybrid_tier1_summary.json) 
 
 ---
 
-## 3. Pre-Registered Native `evalpipe compare` Paired Tests (`m_comp = 6` Unseeded, `m_global = 42`)
+## 3. Pre-Registered Native `evalpipe compare` Paired Tests (`m_comp = 6` Unseeded, `m_comp = 1` Seeded, `m_global = 42`)
 
-Verbatim from [hybrid_tier1_comparisons.json](../results/hybrid_tier1_comparisons.json) (Full) and [hybrid_tier1_leakage_comparisons.json](../results/hybrid_tier1_leakage_comparisons.json) (Zero-Leakage; Protocol `v3.5` one-sided superiority Holm). `challengeR` bootstrap `P(rank=1)` vs `pykvfinder`: `deepallo = 0.8380`, `apop = 0.1220`, `deeppocket = 0.0205`, `pykvfinder = 0.0168`, `ifsite = 0.0028`.
+Verbatim from [hybrid_tier1_comparisons.json](../results/hybrid_tier1_comparisons.json) (Full) and [hybrid_tier1_leakage_comparisons.json](../results/hybrid_tier1_leakage_comparisons.json) (Zero-Leakage; Protocol `v3.5` one-sided superiority Holm). `challengeR` bootstrap `P(rank=1)` vs `pykvfinder` (unseeded Track B): `deepallo = 0.8380`, `apop = 0.1220`, `deeppocket = 0.0205`, `pykvfinder = 0.0168`, `ifsite = 0.0028`; seeded Track B vs `sbsmma`: `allopred = 0.9595`, `sbsmma = 0.0405`.
 
-### 3.1 Full `v1.3` `tier1_dev` (`n = 27`) vs. Track B Pure Classical #1 (`pykvfinder`, `0.1472`) & `fpocket_volume` (`0.1207`)
+### 3.1 Full `v1.3` `tier1_dev` (`n = 27`) Unseeded Track B Hybrids (`m_comp = 6`) vs. Track B Pure Classical #1 (`pykvfinder`, `0.1472`) & `fpocket_volume` (`0.1207`)
 
 | Solver | vs `pykvfinder` `ΔPR-AUC` | `p_1sided` | `p_Holm (m=6)` | `p_Holm_global (M=42)` | `r_rb` | `BCa 95% CI` | `ΔAUROC` | `IPW ΔPR` | `Prev-NP` | Verdict (`vs pykv`) | vs `fpocket_volume` `ΔPR-AUC` (`p_Holm`, Verdict) |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
@@ -64,10 +64,9 @@ Verbatim from [hybrid_tier1_comparisons.json](../results/hybrid_tier1_comparison
 | `deeppocket` | -0.0047 | 1.0000 | 1.0000 | 1.0000 | -0.1534 | `[-0.0600, +0.0283]` | -0.0543 | -0.0139 | False | `NOT_SUPERIOR` | +0.0218 (0.6484, `NOT_SUPERIOR`) |
 | `mef_allosite` | -0.0177 | 1.0000 | 1.0000 | 1.0000 | -0.3333 | `[-0.0743, +0.0191]` | -0.0408 | -0.0285 | False | `NOT_SUPERIOR` | +0.0088 (1.0000, `NOT_SUPERIOR`) |
 | `ifsite` | -0.0243 | 1.0000 | 1.0000 | 1.0000 | -0.4974 | `[-0.0568, +0.0192]` | -0.0644 | -0.0267 | False | `NOT_SUPERIOR` | +0.0022 (1.0000, `NOT_SUPERIOR`) |
-| `allopred` | -0.0388 | 1.0000 | 1.0000 | N/A | -0.4021 | `[-0.0944, -0.0060]` | -0.0625 | -0.0422 | False | `SEED_REGIME_UNCOMPARABLE` | -0.0123 (1.0000, `SEED_REGIME_UNCOMPARABLE`) |
 | `essa_fpocket` | -0.0442 | 1.0000 | 1.0000 | 1.0000 | -0.2646 | `[-0.1214, -0.0083]` | -0.0699 | -0.0570 | False | `NOT_SUPERIOR` | -0.0178 (1.0000, `NOT_SUPERIOR`) |
 
-### 3.2 Full `v1.3` `tier1_dev` (`n = 27`) vs. Pure Traditional ML Reference (`p2rank`, `0.1271`, `m_comp = 6`, `m_global = 42`)
+### 3.2 Full `v1.3` `tier1_dev` (`n = 27`) Unseeded Track B Hybrids (`m_comp = 6`) vs. Pure Traditional ML Reference (`p2rank`, `0.1271`, `m_global = 42`)
 
 | Solver | `ΔPR-AUC` | `p_1sided` | `p_Holm (m=6)` | `p_Holm_global (M=42)` | `r_rb` | `BCa 95% CI` | `ΔAUROC` | `IPW ΔPR` | Bay `P(C>B)` | Verdict |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
@@ -76,10 +75,17 @@ Verbatim from [hybrid_tier1_comparisons.json](../results/hybrid_tier1_comparison
 | `deeppocket` | +0.0155 | 0.4953 | 1.0000 | 1.0000 | +0.0053 | `[-0.0207, +0.0572]` | -0.0310 | +0.0096 | 0.2470 | `NOT_SUPERIOR` |
 | `mef_allosite` | +0.0025 | 1.0000 | 1.0000 | 1.0000 | -0.0053 | `[-0.0325, +0.0354]` | -0.0175 | -0.0049 | 0.0725 | `NOT_SUPERIOR` |
 | `ifsite` | -0.0042 | 1.0000 | 1.0000 | 1.0000 | -0.1746 | `[-0.0580, +0.0640]` | -0.0411 | -0.0031 | 0.1875 | `NOT_SUPERIOR` |
-| `allopred` | -0.0187 | 1.0000 | 1.0000 | N/A | -0.1693 | `[-0.0564, +0.0102]` | -0.0392 | -0.0187 | 0.0400 | `SEED_REGIME_UNCOMPARABLE` |
 | `essa_fpocket` | -0.0241 | 1.0000 | 1.0000 | 1.0000 | -0.3757 | `[-0.0625, +0.0169]` | -0.0466 | -0.0334 | 0.0105 | `NOT_SUPERIOR` |
 
-### 3.3 Per-Model Zero-Leakage (`L2/L3`-Clean) & Strict-L0 (`L1_HOMOLOG`-Clean) Paired Comparisons vs. `pykvfinder` (`m_comp = 6`, `m_global = 42`)
+### 3.3 Full `v1.3` `tier1_dev` (`n = 27`) Seeded Track B Hybrid (`m_comp = 1`) vs. Seeded Track B Pure Classical #1 (`sbsmma`, `0.0761`, `m_global = 42`)
+
+| Solver | Base `PR-AUC` | Cand `PR-AUC` | `ΔPR-AUC` | `p_1sided` | `p_Holm (m=1)` | `p_Holm_global (M=42)` | `r_rb` | `BCa 95% CI` | `ΔAUROC` | `IPW ΔPR` | `Prev-NP` | Bay `P(C>B)` / `P(B>C)` | `P(rank=1)` | Verdict |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `allopred` | 0.0761 | 0.1084 | +0.0322 | 0.1621 | 0.1621 | 1.0000 | +0.2222 | `[+0.0016, +0.0862]` | +0.0130 | +0.0325 | True | 0.2923 / 0.0047 | 0.9595 | `NOT_SUPERIOR` |
+
+### 3.4 Per-Model Zero-Leakage (`L2/L3`-Clean) & Strict-L0 (`L1_HOMOLOG`-Clean) Paired Comparisons (`m_global = 42`)
+
+#### Unseeded Track B Hybrids vs. `pykvfinder` (`m_comp = 6`)
 
 | Solver | `L2/L3` `N_clean` | `L2/L3` Base PR | `L2/L3` Cand PR | `L2/L3` `ΔPR` | `L2/L3` `p_1sided` | `L2/L3` `p_Holm` | `L2/L3` Inf? | `L2/L3` Verdict | `Strict-L0` `N_clean` | `Strict-L0` Cand PR | `Strict-L0` `ΔPR` | `Strict-L0` `p_1sided` | `Strict-L0` Inf? | `Strict-L0` Verdict |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
@@ -88,8 +94,13 @@ Verbatim from [hybrid_tier1_comparisons.json](../results/hybrid_tier1_comparison
 | `deeppocket` | 16/27 | 0.1448 | 0.1403 | -0.0046 | 1.0000 | 1.0000 | False/False | `NOT_SUPERIOR` | 4/27 | 0.1084 | +0.0509 | 1.0000 | True/True | `NOT_SUPERIOR` |
 | `mef_allosite` | 23/27 | 0.1305 | 0.1298 | -0.0008 | 1.0000 | 1.0000 | False/False | `NOT_SUPERIOR` | 16/27 | 0.1234 | -0.0087 | 1.0000 | False/False | `NOT_SUPERIOR` |
 | `ifsite` | 14/27 | 0.1287 | 0.1011 | -0.0276 | 1.0000 | 1.0000 | False/False | `NOT_SUPERIOR` | 3/27 | 0.0445 | -0.1159 | 1.0000 | True/True | `NOT_SUPERIOR` |
-| `allopred` | 25/27 | 0.1523 | 0.1122 | -0.0400 | 1.0000 | 1.0000 | False/False | `SEED_REGIME_UNCOMPARABLE` | 18/27 | 0.1041 | -0.0328 | 1.0000 | False/False | `SEED_REGIME_UNCOMPARABLE` |
 | `essa_fpocket` | 27/27 (0-ML) | 0.1472 | 0.1029 | -0.0442 | 1.0000 | 1.0000 | False/False | `NOT_SUPERIOR` | 27/27 (0-ML) | 0.1029 | -0.0442 | 1.0000 | False/False | `NOT_SUPERIOR` |
+
+#### Seeded Track B Hybrid vs. `sbsmma` (`m_comp = 1`)
+
+| Solver | `L2/L3` `N_clean` | `L2/L3` Base PR | `L2/L3` Cand PR | `L2/L3` `ΔPR` | `L2/L3` `p_1sided` | `L2/L3` `p_Holm` | `L2/L3` Inf? | `L2/L3` Verdict | `Strict-L0` `N_clean` | `Strict-L0` Cand PR | `Strict-L0` `ΔPR` | `Strict-L0` `p_1sided` | `Strict-L0` Inf? | `Strict-L0` Verdict |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `allopred` | 25/27 | 0.0800 | 0.1122 | +0.0323 | 0.2289 | 0.2289 | False/False | `NOT_SUPERIOR` | 18/27 | 0.1041 | +0.0453 | 0.1733 | False/False | `NOT_SUPERIOR` |
 
 ---
 

@@ -13,7 +13,7 @@ Allosteric site discovery spans fundamentally different methodological families:
 
 ## Decision
 
-`evalpipe 0.6.0` (`Protocol v3.5`) encodes a mutually exclusive, collectively exhaustive (MECE) 5-paradigm taxonomy, a 3-track parity system, and an orthogonal quantum-realism schema directly in Pydantic-validated `SolverMetadata` (`src/evalpipe/contract.py`) and paired comparison guards (`src/evalpipe/compare.py`):
+`evalpipe 0.6.1` (`Protocol v3.5`) encodes a mutually exclusive, collectively exhaustive (MECE) 5-paradigm taxonomy, a 3-track parity system, and an orthogonal quantum-realism schema directly in Pydantic-validated `SolverMetadata` (`src/evalpipe/contract.py`) and paired comparison guards (`src/evalpipe/compare.py`):
 
 ### 1. MECE 5-Paradigm Taxonomy & 12-Subtype Hybrid Lattice
 

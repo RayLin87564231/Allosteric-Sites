@@ -239,7 +239,7 @@ def test_kirchhoff_invalid_beta_and_small_beta() -> None:
         ab.compute_kirchhoff_state(w, beta=0.0)
     with pytest.raises(ValueError, match="beta"):
         ab.compute_kirchhoff_state(w, beta=-0.5)
-    # Very small beta < default delta_beta=1e-4 must not evaluate negative beta
+    # Very small positive beta yields finite analytical U and Cv without numerical cancellation
     small_w = np.where(eps < 0.0, np.exp(-1e-5 * eps), 0.0)
     st = ab.compute_kirchhoff_state(small_w, beta=1e-5, eps=eps)
     assert math.isfinite(st["U_internal_energy"])
@@ -368,11 +368,33 @@ def test_real_mmcif_5tby_and_6c1h_bfactors_finite() -> None:
 
 def test_cli_help_exits_zero_without_writing(tmp_path: Path) -> None:
     out_file = tmp_path / "should_not_exist.json"
-    parser = ab.build_parser()
     with pytest.raises(SystemExit) as exc:
-        parser.parse_args(["--help"])
+        ab.main(["--output", str(out_file), "--help"])
     assert exc.value.code == 0
     assert not out_file.exists()
+
+
+def test_parse_mmcif_atoms_auth_atom_fallback_and_missing_column_guard(tmp_path: Path) -> None:
+    cif_auth = tmp_path / "auth_atom.cif"
+    cif_auth.write_text(
+        "data_TEST\nloop_\n"
+        "_atom_site.group_PDB\n_atom_site.auth_atom_id\n_atom_site.auth_comp_id\n"
+        "_atom_site.auth_asym_id\n_atom_site.auth_seq_id\n"
+        "_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n"
+        "ATOM CA ALA A 1 0.0 0.0 0.0\n",
+        encoding="utf-8",
+    )
+    atoms = ab.parse_mmcif_atoms(cif_auth)
+    assert len(atoms) == 1
+    assert atoms[0]["atom"] == "CA"
+
+    cif_missing = tmp_path / "missing_cols.cif"
+    cif_missing.write_text(
+        "data_BAD\nloop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\nATOM CA\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Missing required _atom_site columns"):
+        ab.parse_mmcif_atoms(cif_missing)
 
 
 def test_committed_biochemical_analysis_provenance_metadata() -> None:

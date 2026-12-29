@@ -7,8 +7,13 @@ Strictly static-apo / static-holo analysis with ZERO classical MD inputs:
    bare C-alpha geometric Laplacian vs. physicochemical energy-weighted Laplacian across beta sweep.
 
 Scope & Resolution Guardrail Note (Protocol v3.5):
-- This script serves as the Tier R1 atomistic reference oracle (machine-precision
-  differential baseline for ``src/evalpipe/hygiene.py`` on Tier R1 targets such as 4OBE and 1OPL).
+- This script serves as the Tier R1 atomistic reference oracle for heavy-atom
+  interaction classification and Kirchhoff spanning-tree thermostatistics on
+  Tier R1 targets such as 4OBE and 1OPL. Note that this reference oracle assigns
+  sequential covalent backbone pairs a combined ``-3.5`` energy (``-3.0`` covalent
+  backbone term plus ``-0.5`` baseline C-alpha term at 3.8 A), whereas production
+  ``src/evalpipe/hygiene.py`` harmonizes covalent backbone edges to ``-1.5``
+  (without baseline double-counting) for cross-tier R1/R2/R3 consistency.
 - Its ``5TBY`` section reflects pre-guardrail historical exploratory analysis only; in
   production ``evalpipe`` evaluation, ``5TBY`` (20.0 Å EM homology model) runs strictly under the
   Tier R3 C-alpha-only guardrail with B-factors disabled in ``src/evalpipe/hygiene.py``.
@@ -253,7 +258,7 @@ def parse_mmcif_atoms(cif_path: Path) -> list[dict[str, Any]]:
                 need = {
                     "group": col_idx.get("_atom_site.group_PDB"),
                     "element": col_idx.get("_atom_site.type_symbol"),
-                    "atom": col_idx.get("_atom_site.label_atom_id"),
+                    "atom": col_idx.get("_atom_site.label_atom_id", col_idx.get("_atom_site.auth_atom_id")),
                     "comp": col_idx.get("_atom_site.auth_comp_id", col_idx.get("_atom_site.label_comp_id")),
                     "asym": col_idx.get("_atom_site.auth_asym_id", col_idx.get("_atom_site.label_asym_id")),
                     "seq": col_idx.get("_atom_site.auth_seq_id", col_idx.get("_atom_site.label_seq_id")),
@@ -265,6 +270,10 @@ def parse_mmcif_atoms(cif_path: Path) -> list[dict[str, Any]]:
                     "z": col_idx.get("_atom_site.Cartn_z"),
                     "b": col_idx.get("_atom_site.B_iso_or_equiv"),
                 }
+                required_keys = ("group", "atom", "comp", "asym", "seq", "x", "y", "z")
+                missing_cols = [k for k in required_keys if need[k] is None]
+                if missing_cols:
+                    raise ValueError(f"Missing required _atom_site columns in {cif_path}: {missing_cols}")
                 while i < n:
                     ln = lines[i].strip()
                     if not ln or ln == "loop_" or ln.startswith(("#", "_", "data_")):
@@ -861,7 +870,6 @@ def compute_kirchhoff_state(
     w: np.ndarray,
     beta: float,
     eps: np.ndarray | None = None,
-    delta_beta: float = 1e-4,
 ) -> dict[str, Any]:
     """Compute exact Kirchhoff spanning-tree thermodynamics, L^+, R_ij, and Burton-Pemantle p_e.
 
@@ -870,9 +878,7 @@ def compute_kirchhoff_state(
     on the SPD reduced Laplacian ``L_r = L[1:, 1:]``:
     ``U = -Tr(L_r^{-1} L_r')`` and ``Cv = beta^2 * (Tr(L_r^{-1} L_r'') - Tr((L_r^{-1} L_r')^2))``,
     eliminating finite-difference cancellation amplification across BLAS backends.
-    ``delta_beta`` is retained for backward-compatible call signatures.
     """
-    _ = delta_beta
     n = w.shape[0]
     if n < 2:
         raise ValueError("Kirchhoff graph requires at least 2 nodes.")

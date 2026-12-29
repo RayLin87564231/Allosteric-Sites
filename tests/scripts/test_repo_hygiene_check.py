@@ -301,11 +301,11 @@ def test_version_consistency_gate_enforces_cross_file_and_results_alignment(tmp_
     (tmp_path / "src" / "evalpipe").mkdir(parents=True)
     (tmp_path / "experiments" / "results").mkdir(parents=True)
 
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.8.0"\n', encoding="utf-8")
-    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "0.8.0"\n', encoding="utf-8")
-    (tmp_path / "CITATION.cff").write_text('cff-version: 1.2.0\nversion: "0.8.0"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "CITATION.cff").write_text('cff-version: 1.2.0\nversion: "1.0.0"\n', encoding="utf-8")
     (tmp_path / "src" / "evalpipe" / "_version.py").write_text(
-        'HARNESS_VERSION: str = "0.6.0"\n'
+        'HARNESS_VERSION: str = "0.6.1"\n'
         'PROTOCOL_VERSION: str = "3.5"\n'
         'DATASET_VERSION: str = "1.3"\n'
         'DISTILLED_SCHEMA_VERSION: str = "4.0.0"\n',
@@ -315,7 +315,7 @@ def test_version_consistency_gate_enforces_cross_file_and_results_alignment(tmp_
         json.dumps(
             {
                 "schema_version": "4.0.0",
-                "harness_version": "0.6.0",
+                "harness_version": "0.6.1",
                 "protocol_version": "3.5",
                 "dataset_version": "1.3",
             }
@@ -332,7 +332,7 @@ def test_version_consistency_gate_enforces_cross_file_and_results_alignment(tmp_
         json.dumps(
             {
                 "schema_version": "3.0.0",
-                "harness_version": "0.6.0",
+                "harness_version": "0.6.1",
                 "protocol_version": "3.5",
                 "dataset_version": "1.3",
             }
@@ -1228,11 +1228,11 @@ def test_result_json_provenance_enforces_recursive_scan_manifest_hashes_and_stri
     res_dir = tmp_path / "experiments" / "results"
     res_dir.mkdir(parents=True)
 
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.8.0"\n', encoding="utf-8")
-    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "0.8.0"\n', encoding="utf-8")
-    (tmp_path / "CITATION.cff").write_text('cff-version: 1.2.0\nversion: "0.8.0"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "CITATION.cff").write_text('cff-version: 1.2.0\nversion: "1.0.0"\n', encoding="utf-8")
     (tmp_path / "src" / "evalpipe" / "_version.py").write_text(
-        'HARNESS_VERSION = "0.6.0"\n'
+        'HARNESS_VERSION = "0.6.1"\n'
         'PROTOCOL_VERSION = "3.5"\n'
         'DATASET_VERSION = "1.3"\n'
         'DISTILLED_SCHEMA_VERSION = "4.0.0"\n',
@@ -1242,7 +1242,7 @@ def test_result_json_provenance_enforces_recursive_scan_manifest_hashes_and_stri
     t1_sha = "a" * 64
     base_payload = {
         "schema_version": "4.0.0",
-        "harness_version": "0.6.0",
+        "harness_version": "0.6.1",
         "protocol_version": "3.5",
         "dataset_version": "1.3",
         "dataset_tier": "tier1_dev",
@@ -1295,18 +1295,18 @@ def test_result_json_provenance_enforces_recursive_scan_manifest_hashes_and_stri
 def test_citation_version_regex_anchors_to_column_zero(tmp_path: Path) -> None:
     (tmp_path / "src" / "allostery").mkdir(parents=True)
     (tmp_path / "src" / "evalpipe").mkdir(parents=True)
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.8.0"\n', encoding="utf-8")
-    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "0.8.0"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+    (tmp_path / "src" / "allostery" / "__init__.py").write_text('__version__ = "1.0.0"\n', encoding="utf-8")
     (tmp_path / "src" / "evalpipe" / "_version.py").write_text(
-        'HARNESS_VERSION = "0.6.0"\n'
+        'HARNESS_VERSION = "0.6.1"\n'
         'PROTOCOL_VERSION = "3.5"\n'
         'DATASET_VERSION = "1.3"\n'
         'DISTILLED_SCHEMA_VERSION = "4.0.0"\n',
         encoding="utf-8",
     )
-    # Indented nested version: "0.8.0" appears BEFORE stale top-level version: "0.7.0"
+    # Indented nested version: "1.0.0" appears BEFORE stale top-level version: "0.7.0"
     (tmp_path / "CITATION.cff").write_text(
-        'cff-version: 1.2.0\npreferred-citation:\n  version: "0.8.0"\nversion: "0.7.0"\n',
+        'cff-version: 1.2.0\npreferred-citation:\n  version: "1.0.0"\nversion: "0.7.0"\n',
         encoding="utf-8",
     )
     viols = rhc.check_version_consistency(tmp_path)
@@ -2506,7 +2506,7 @@ def test_ast_and_private_api_isolation_catch_tuple_unpack_indirect_getattr_spec_
     (tmp_path / "src" / "evalpipe").mkdir(parents=True)
     (tmp_path / "scripts").mkdir(parents=True)
 
-    (tmp_path / "src" / "evalpipe" / "sneaky_r3.py").write_text(
+    (tmp_path / "src" / "evalpipe" / "indirect_dynamic_import.py").write_text(
         "import importlib\n"
         "import importlib.util\n"
         "im, = (importlib.import_module,)\n"
@@ -2518,7 +2518,7 @@ def test_ast_and_private_api_isolation_catch_tuple_unpack_indirect_getattr_spec_
     ast_viols = rhc.check_ast_import_isolation(tmp_path)
     assert len(ast_viols) == 3
 
-    (tmp_path / "scripts" / "sneaky_priv_r3.py").write_text(
+    (tmp_path / "scripts" / "indirect_private_access.py").write_text(
         "import importlib\n"
         "import importlib.util\n"
         "import evalpipe\n"
@@ -2581,7 +2581,7 @@ def test_git_boundary_catches_tracked_ignored_cache_artifacts_and_mixed_case(tmp
         ".pytest_cache/README.md",
         ".ruff_cache/CACHEDIR.TAG",
         "allosteric_sites.egg-info/PKG-INFO",
-        "dist/allosteric_sites-0.8.0.tar.gz",
+        "dist/allosteric_sites-1.0.0.tar.gz",
         "build/lib/foo.py",
         ".coverage",
         "htmlcov/index.html",
@@ -2605,3 +2605,278 @@ def test_git_boundary_catches_tracked_ignored_cache_artifacts_and_mixed_case(tmp
     subprocess.run(["git", "add", "-f", "notes.secretlog"], cwd=tmp_path, check=True)
     git_viols = rhc.check_git_tracking_and_size_boundary([".gitignore", "notes.secretlog"], [], tmp_path)
     assert any("notes.secretlog" in v and "matches .gitignore" in v for v in git_viols), git_viols
+
+
+def test_stale_patterns_catch_v060_variants_and_exempt_locked_manifests(tmp_path: Path) -> None:
+    """Catch stale prior-harness 0.6.0 / JSON harness_version stamps while exempting locked data/benchmarks/*.json."""
+    doc = tmp_path / "docs" / "stale_v060.md"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(
+        "\n".join(
+            [
+                "evalpipe " + "0.6.0",
+                "evalpipe " + "v0.6.0",
+                "evalpipe==" + "0.6.0",
+                '"harness_' + 'version": "0.6.0"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    viols = rhc.check_stale_references(["docs/stale_v060.md"], tmp_path)
+    assert len(viols) == 4
+    assert all("[STALE]" in v and "0.6.1" in v for v in viols)
+
+    # Locked SHA-256 benchmark manifests are exempt from stale harness_version patterns
+    manifest_file = tmp_path / "data" / "benchmarks" / "tier1_dev.json"
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text('{"harness_' + 'version": "0.6.0"}\n', encoding="utf-8")
+    assert rhc.check_stale_references(["data/benchmarks/tier1_dev.json"], tmp_path) == []
+
+
+def test_ssot_shared_baseline_families_no_overwrite_and_layout_b_multicandidate(tmp_path: Path) -> None:
+    """Shared-baseline families never overwrite each other, Layout B rejects multi-candidate ambiguity, and seeded ZL rows validate."""
+    res_dir = tmp_path / "experiments" / "results"
+    bm_dir = tmp_path / "experiments" / "benchmarks"
+    res_dir.mkdir(parents=True)
+    bm_dir.mkdir(parents=True)
+
+    def _entry(base: str, cand: str, dpr: float, p1: float = 0.25, ph: float = 0.50) -> dict[str, object]:
+        return {
+            "baseline_name": base,
+            "candidate_name": cand,
+            "parity_status": "same_track_B",
+            "parity_comparable": True,
+            "n_paired_targets": 27,
+            "n_family_tests": 1,
+            "global_holm_family_size": 42,
+            "holm_mathematically_infeasible": False,
+            "global_holm_mathematically_infeasible": False,
+            "underpowered_subset_warning": False,
+            "mean_pr_auc_baseline": 0.10,
+            "mean_pr_auc_candidate": round(0.10 + dpr, 6),
+            "delta_pr_auc": dpr,
+            "mean_auroc_baseline": 0.60,
+            "mean_auroc_candidate": 0.62,
+            "delta_auroc": 0.02,
+            "mean_max_ji_top5_baseline": 0.10,
+            "mean_max_ji_top5_candidate": 0.12,
+            "delta_max_ji_top5": 0.02,
+            "verdict": "NOT_SUPERIOR",
+            "pr_auc_gate": {
+                "passed": False,
+                "p_holm": ph,
+                "p_holm_global": 1.0,
+                "p_one_sided_greater": p1,
+                "p_two_sided": p1 * 2,
+                "r_rb": 0.20,
+                "bca_ci": [-0.01, 0.05],
+                "ipw_mean_diff": dpr,
+            },
+        }
+
+    # Two distinct families sharing baseline_solver='shared_base' (would previously overwrite by_base['shared_base'])
+    cmp_payload = {
+        "schema_version": "4.0.0",
+        "harness_version": "0.6.1",
+        "protocol_version": "3.5",
+        "dataset_version": "1.3",
+        "taxonomy_group": "quantum",
+        "n_targets": 27,
+        "families": {
+            "fam_a": {
+                "baseline_solver": "shared_base",
+                "n_family_tests": 1,
+                "rank1_stability": {"shared_base": 0.4, "cand_a": 0.6},
+                "comparisons": [_entry("shared_base", "cand_a", 0.02)],
+            },
+            "fam_b": {
+                "baseline_solver": "shared_base",
+                "n_family_tests": 2,
+                "rank1_stability": {"shared_base": 0.1, "cand_b1": 0.5, "cand_b2": 0.4},
+                "comparisons": [
+                    _entry("shared_base", "cand_b1", 0.04),
+                    _entry("shared_base", "cand_b2", 0.01),
+                ],
+            },
+        },
+    }
+    (res_dir / "quantum_tier1_comparisons.json").write_text(json.dumps(cmp_payload) + "\n", encoding="utf-8")
+    q_md = bm_dir / "quantum.md"
+
+    # (a) Layout A with BOTH families present passes cleanly with 0 violations
+    q_md.write_text(
+        "# Quantum\n\n"
+        "### Table A vs `shared_base`\n\n"
+        "| Solver | vs `shared_base` `ΔPR-AUC` | `p_1sided` | `p_Holm` | Verdict |\n"
+        "| :--- | :-: | :-: | :-: | :-: |\n"
+        "| `cand_a` | +0.0200 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n\n"
+        "### Table B vs `shared_base`\n\n"
+        "| Solver | vs `shared_base` `ΔPR-AUC` | `p_1sided` | `p_Holm` | Verdict |\n"
+        "| :--- | :-: | :-: | :-: | :-: |\n"
+        "| `cand_b1` | +0.0400 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n"
+        "| `cand_b2` | +0.0100 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n",
+        encoding="utf-8",
+    )
+    assert rhc.check_md_json_numeric_ssot(tmp_path) == []
+
+    # (b) Dropping fam_a triggers missing-pair coverage violation (proves fam_a was NOT overwritten)
+    q_md.write_text(
+        "# Quantum\n\n"
+        "### Table B vs `shared_base`\n\n"
+        "| Solver | vs `shared_base` `ΔPR-AUC` | `p_1sided` | `p_Holm` | Verdict |\n"
+        "| :--- | :-: | :-: | :-: | :-: |\n"
+        "| `cand_b1` | +0.0400 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n"
+        "| `cand_b2` | +0.0100 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n",
+        encoding="utf-8",
+    )
+    viols_missing = rhc.check_md_json_numeric_ssot(tmp_path)
+    assert any("cand_a" in v and "fam_a" in v for v in viols_missing), viols_missing
+
+    # (c) Layout B WITHOUT Candidate column rejects multi-candidate family (len(comparisons) > 1)
+    cmp_single_fam_multi = {
+        **cmp_payload,
+        "families": {"fam_b": cmp_payload["families"]["fam_b"]},
+    }
+    (res_dir / "quantum_tier1_comparisons.json").write_text(json.dumps(cmp_single_fam_multi) + "\n", encoding="utf-8")
+    q_md.write_text(
+        "# Quantum\n\n"
+        "| Comparison Baseline | `ΔPR-AUC` | `p_1sided` | `p_Holm` | Verdict |\n"
+        "| :--- | :-: | :-: | :-: | :-: |\n"
+        "| `shared_base` | +0.0400 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n",
+        encoding="utf-8",
+    )
+    viols_layout_b = rhc.check_md_json_numeric_ssot(tmp_path)
+    assert any("omits Candidate column" in v and "2 candidates" in v for v in viols_layout_b), viols_layout_b
+
+    # (d) Layout B WITH explicit Candidate column resolves multi-candidate rows cleanly
+    q_md.write_text(
+        "# Quantum\n\n"
+        "| Comparison Baseline | Candidate | `ΔPR-AUC` | `p_1sided` | `p_Holm` | Verdict |\n"
+        "| :--- | :--- | :-: | :-: | :-: | :-: |\n"
+        "| `shared_base` | `cand_b1` | +0.0400 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n"
+        "| `shared_base` | `cand_b2` | +0.0100 | 0.2500 | 0.5000 | `NOT_SUPERIOR` |\n",
+        encoding="utf-8",
+    )
+    assert rhc.check_md_json_numeric_ssot(tmp_path) == []
+
+    # (e) Seeded zero-leakage row (vs_seeded_classical_leader only) validates under matching heading & fails wrong heading
+    (res_dir / "quantum_tier1_comparisons.json").unlink()
+    q_md.unlink()
+    leak_payload = {
+        "schema_version": "4.0.0",
+        "harness_version": "0.6.1",
+        "protocol_version": "3.5",
+        "dataset_version": "1.3",
+        "taxonomy_group": "hybrid",
+        "n_targets": 27,
+        "classical_leader": "pykvfinder",
+        "seeded_track_b_classical_leader": "sbsmma",
+        "zero_leakage_l2_l3": [
+            {
+                "solver_name": "allopred",
+                "uses_external_ml": True,
+                "n_clean": 25,
+                "vs_seeded_classical_leader": _entry("sbsmma", "allopred", 0.03),
+            }
+        ],
+        "zero_leakage_strict_l0": [
+            {
+                "solver_name": "allopred",
+                "uses_external_ml": True,
+                "n_clean": 18,
+                "vs_seeded_classical_leader": _entry("sbsmma", "allopred", 0.04),
+            }
+        ],
+    }
+    (res_dir / "hybrid_tier1_leakage_comparisons.json").write_text(json.dumps(leak_payload) + "\n", encoding="utf-8")
+    h_md = bm_dir / "hybrid_methods.md"
+    zl_row_md = (
+        "| Solver | `L2/L3` `N_clean` | `L2/L3` Base PR | `L2/L3` Cand PR | `L2/L3` `ΔPR` | "
+        "`L2/L3` `p_1sided` | `L2/L3` `p_Holm` | `L2/L3` Inf? | `L2/L3` Verdict | "
+        "`Strict-L0` `N_clean` | `Strict-L0` Cand PR | `Strict-L0` `ΔPR` | "
+        "`Strict-L0` `p_1sided` | `Strict-L0` Inf? | `Strict-L0` Verdict |\n"
+        "| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |\n"
+        "| `allopred` | 25/27 | 0.1000 | 0.1300 | +0.0300 | 0.2500 | 0.5000 | False/False | `NOT_SUPERIOR` | "
+        "18/27 | 0.1400 | +0.0400 | 0.2500 | False/False | `NOT_SUPERIOR` |\n"
+    )
+    h_md.write_text("# Hybrid\n\n#### Seeded Track B Hybrid vs. `sbsmma`\n\n" + zl_row_md, encoding="utf-8")
+    assert rhc.check_md_json_numeric_ssot(tmp_path) == []
+
+    # Placing seeded allopred under a wrong baseline heading (pykvfinder) triggers explicit SSOT violation
+    leak_payload_both = {
+        **leak_payload,
+        "zero_leakage_l2_l3": [
+            *leak_payload["zero_leakage_l2_l3"],
+            {
+                "solver_name": "apop",
+                "uses_external_ml": False,
+                "n_clean": 27,
+                "vs_classical_leader": _entry("pykvfinder", "apop", 0.01),
+            },
+        ],
+    }
+    (res_dir / "hybrid_tier1_leakage_comparisons.json").write_text(
+        json.dumps(leak_payload_both) + "\n", encoding="utf-8"
+    )
+    h_md.write_text("# Hybrid\n\n#### Unseeded Track B Hybrids vs. `pykvfinder`\n\n" + zl_row_md, encoding="utf-8")
+    viols_wrong_base = rhc.check_md_json_numeric_ssot(tmp_path)
+    assert any("no L2/L3 zero-leakage comparison against baseline 'pykvfinder'" in v for v in viols_wrong_base), (
+        viols_wrong_base
+    )
+
+
+def test_git_ls_files_and_untracked_preserve_non_ascii_paths_under_quotepath(tmp_path: Path) -> None:
+    """_git_ls_files and _git_untracked_files use -z so non-ASCII paths are never dropped under core.quotepath=true."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "core.quotepath", "true"], cwd=tmp_path, check=True)
+    (tmp_path / "docs").mkdir(parents=True)
+
+    tracked_rel = "docs/caf\u00e9_notes_draft.md"
+    untracked_rel = "docs/r\u00e9sum\u00e9_final.md"
+    (tmp_path / tracked_rel).write_text("# Draft\n", encoding="utf-8")
+    (tmp_path / untracked_rel).write_text("# Final\n", encoding="utf-8")
+    subprocess.run(["git", "add", tracked_rel], cwd=tmp_path, check=True)
+
+    tracked = rhc._git_ls_files(tmp_path)
+    untracked = rhc._git_untracked_files(tmp_path)
+    assert tracked_rel in tracked
+    assert untracked_rel in untracked
+    # Governance naming gate sees both non-ASCII files
+    name_viols = rhc.check_forbidden_filenames(tracked + untracked)
+    assert any(tracked_rel in v for v in name_viols)
+    assert any(untracked_rel in v for v in name_viols)
+
+
+def test_results_dir_rejects_stray_non_json_and_verifies_hash_on_unknown_dataset_tier(tmp_path: Path) -> None:
+    """check_result_json_provenance_and_schema flags stray non-JSON files and verifies hash even when dataset_tier is unrecognized."""
+    res_dir = tmp_path / "experiments" / "results"
+    res_dir.mkdir(parents=True)
+    (tmp_path / "data" / "benchmarks").mkdir(parents=True)
+    t1_sha = "a" * 64
+    (tmp_path / "data" / "benchmarks" / "manifest_hashes.json").write_text(
+        json.dumps({"data/benchmarks/tier1_dev.json": t1_sha}) + "\n",
+        encoding="utf-8",
+    )
+    (res_dir / ".gitkeep").write_text("", encoding="utf-8")
+    (res_dir / ".DS_Store").write_text("", encoding="utf-8")
+    (res_dir / "stray_notes.txt").write_text("oops\n", encoding="utf-8")
+    (res_dir / "quantum_tier1_summary.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "4.0.0",
+                "dataset_tier": "unrecognized_panel",
+                "manifest_sha256": "b" * 64,
+                "git_commit_sha": "abc1234",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    viols = rhc.check_result_json_provenance_and_schema(tmp_path)
+    joined = "\n".join(viols)
+    assert "stray_notes.txt" in joined
+    assert ".gitkeep" not in joined
+    assert ".DS_Store" not in joined
+    assert "dataset_tier='unrecognized_panel'" in joined
+    assert "manifest_sha256" in joined

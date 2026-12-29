@@ -1,4 +1,4 @@
-"""Unit and regression tests for ``scripts/run_benchmarks.py`` (evalpipe 0.6.0 / v1.3 / schema v4.0.0)."""
+"""Unit and regression tests for ``scripts/run_benchmarks.py`` (evalpipe 0.6.1 / v1.3 / schema v4.0.0)."""
 
 from __future__ import annotations
 
@@ -744,17 +744,15 @@ def test_compact_comparison_distillation_preserves_p_holm_global_and_baseline_so
             "n_family_tests": 2,
         }
     )
-    mixed_report = ComparisonReport.model_validate(
-        ComparisonReport(
-            timestamp_utc="2026-12-18T00:00:00Z",
-            tier="tier1_dev",
-            eval_mode="full",
-            manifest_sha256="deadbeef",
-            baseline_solver="fpocket_volume",
-            baseline_path="base.json",
-            candidate_paths=["a.json", "b.json", "c.json"],
-            comparisons=[comp_a, comp_b, comp_uncomp],
-        ).model_dump(mode="json")
+    mixed_report = ComparisonReport(
+        timestamp_utc="2026-12-18T00:00:00Z",
+        tier="tier1_dev",
+        eval_mode="full",
+        manifest_sha256="deadbeef",
+        baseline_solver="fpocket_volume",
+        baseline_path="base.json",
+        candidate_paths=["a.json", "b.json", "c.json"],
+        comparisons=[comp_a, comp_b, comp_uncomp],
     )
     mixed_distilled = DistilledComparisonReport.model_validate(rb._compact_compare_report(mixed_report))
     assert len(mixed_distilled.comparisons) == 3
@@ -5754,9 +5752,8 @@ def test_subset_invariance_parity_prevents_stale_subset_shadowing(tmp_path: Path
 
 
 def test_leader_summary_fallback_guards_non_dict_metadata(tmp_path: Path) -> None:
-    """detect_classical_leader summary fallback must not crash on non-dict metadata fields."""
-    t1_manifest, t1_sha, _ = rb._load_and_verify_tier_manifest(rb.REPO_ROOT, rb.LOCKED_TIER)
-    _ = t1_manifest
+    """detect_classical_leader raises cleanly when only a summary with corrupt metadata exists."""
+    t1_sha = _locked_manifest_sha(rb.LOCKED_TIER)
     out_dir, res_dir = tmp_path / "runs", tmp_path / "res"
     res_dir.mkdir(parents=True)
     (res_dir / "classical_tier1_summary.json").write_text(
@@ -6958,12 +6955,17 @@ def test_invariance_gating_on_ablations_distillation_and_r1_baseline_lookup(
 
     # CLI dispatch passes args.verify_invariance to both run_r1_to_r2_ablations and run_r1_to_r3_ablations
     seen_flags: dict[str, bool] = {}
-    monkeypatch.setattr(
-        rb, "run_r1_to_r2_ablations", lambda *a, **k: seen_flags.setdefault("r2", k["verify_invariance"]) and {}
-    )
-    monkeypatch.setattr(
-        rb, "run_r1_to_r3_ablations", lambda *a, **k: seen_flags.setdefault("r3", k["verify_invariance"]) and {}
-    )
+
+    def _stub_r2(*_a: object, **k: object) -> dict[str, object]:
+        seen_flags["r2"] = bool(k["verify_invariance"])
+        return {}
+
+    def _stub_r3(*_a: object, **k: object) -> dict[str, object]:
+        seen_flags["r3"] = bool(k["verify_invariance"])
+        return {}
+
+    monkeypatch.setattr(rb, "run_r1_to_r2_ablations", _stub_r2)
+    monkeypatch.setattr(rb, "run_r1_to_r3_ablations", _stub_r3)
     rc_on = rb.main(
         [
             "--solvers",
@@ -8437,3 +8439,606 @@ def test_programmatic_stage_calls_scope_external_solvers_without_leaking(
         [spec_b], degradation="r2", output_dir=tmp_path / "runs_abl_b", target_ids=[t1_ids[0]]
     )
     assert rb._EXTERNAL_SOLVERS == {}
+
+
+def test_quantum_and_hybrid_symmetrical_seeded_and_track_a_comparison_families(
+    tmp_path: Path,
+) -> None:
+    """Symmetrical seeded and Track-A comparison families activate strictly when present and preserve Track B families verbatim."""
+    t1_manifest, t1_sha, _ = rb._load_and_verify_tier_manifest(rb.REPO_ROOT, rb.LOCKED_TIER)
+    t1_ids = [e.target_id for e in t1_manifest.entries]
+
+    # Create two isolated external quantum solvers:
+    # (1) Track A orthosteric-seeded quantum solver
+    # (2) Track A unseeded quantum solver
+    ext_mod = tmp_path / "ext_track_a_quantum.py"
+    ext_mod.write_text(
+        "\n".join(
+            [
+                "from evalpipe.contract import SolverMetadata, SolverOutput",
+                "class SeededTrackAQuantum:",
+                "    metadata = SolverMetadata(",
+                "        solver_name='ext_quantum_seeded_ta',",
+                "        family='ctqw_seeded',",
+                "        paradigm='quantum',",
+                "        taxonomy_group='quantum',",
+                "        track='A',",
+                "        uses_orthosteric_seed=True,",
+                "        uses_custom_graph=False,",
+                "        consumes_canonical_graph=True,",
+                "        uses_external_ml=False,",
+                "        quantum_execution_mode='subspace_reference_sim',",
+                "        hardware_tier='5B_Early_FTQC',",
+                "        hardware_provenance={'n_qubits': 8, 'n_1q_gates': 120, 'n_2q_gates': 2400, 'depth_2q': 600, 'data_loading_2q_gates': 800, 'evolution_2q_gates': 1600, 'gate_basis': 'cx_rz_sx'},",
+                "    )",
+                "    def solve(self, st, gr, ortho, *, seed=42):",
+                "        return SolverOutput(target_id=st.pdb_id, residue_keys=[r.key for r in st.residues],",
+                "                            residue_scores=[0.1]*len(st.residues), metadata=self.metadata)",
+                "class UnseededTrackAQuantum:",
+                "    metadata = SolverMetadata(",
+                "        solver_name='ext_quantum_unseeded_ta',",
+                "        family='ctqw_unseeded',",
+                "        paradigm='quantum',",
+                "        taxonomy_group='quantum',",
+                "        track='A',",
+                "        uses_orthosteric_seed=False,",
+                "        uses_custom_graph=False,",
+                "        consumes_canonical_graph=True,",
+                "        uses_external_ml=False,",
+                "        quantum_execution_mode='subspace_reference_sim',",
+                "        hardware_tier='5B_Early_FTQC',",
+                "        hardware_provenance={'n_qubits': 8, 'n_1q_gates': 120, 'n_2q_gates': 2400, 'depth_2q': 600, 'data_loading_2q_gates': 800, 'evolution_2q_gates': 1600, 'gate_basis': 'cx_rz_sx'},",
+                "    )",
+                "    def solve(self, st, gr, ortho, *, seed=42):",
+                "        return SolverOutput(target_id=st.pdb_id, residue_keys=[r.key for r in st.residues],",
+                "                            residue_scores=[0.2]*len(st.residues), metadata=self.metadata)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    spec_seeded = f"{ext_mod}:SeededTrackAQuantum"
+    spec_unseeded_ta = f"{ext_mod}:UnseededTrackAQuantum"
+
+    out_dir = tmp_path / "runs"
+    res_dir = tmp_path / "results"
+
+    # Seed classical + sanity + p2rank + existing quantum Track B baseline reports
+    baseline_specs = (
+        ("fpocket_volume", 0.12),
+        ("pykvfinder", 0.15),
+        ("p2rank", 0.25),
+        ("random_noise", 0.05),
+        ("naive_proximity", 0.04),
+        ("stt_kirchhoff", 0.18),
+        ("essa_track_a", 0.14),
+        ("rin_betweenness", 0.09),
+        ("ctqw_rin_mohtashim", 0.06),
+    )
+    for sname, pr in baseline_specs:
+        rp = rb.run_report_path(out_dir, sname, "full")
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(
+            _make_manifest_aligned_run(sname, t1_ids, pr, manifest_sha256=t1_sha).model_dump_json(),
+            encoding="utf-8",
+        )
+
+    # 1. With ONLY existing unseeded Track B quantum solver, NO seeded/Track-A families are emitted
+    cmp_legacy = rb.run_comparisons_stage(["quantum"], output_dir=out_dir, results_dir=res_dir)
+    q_legacy = cmp_legacy["paradigms"]["quantum"]
+    assert set(k for k in q_legacy if k.startswith("vs_")) == {
+        "vs_fpocket_volume_full",
+        "vs_classical_leader_full",
+        "vs_p2rank_full",
+    }
+
+    # 2. Write reports for both external Track A quantum solvers and re-run compare + distill
+    for ext_spec, base_ref, pr_val in (
+        (spec_seeded, "stt_kirchhoff", 0.22),
+        (spec_unseeded_ta, "essa_track_a", 0.17),
+    ):
+        binding = rb.resolve_external_solver_spec(ext_spec)
+        rp = rb.run_report_path(out_dir, binding.solver_name, "full")
+        rep = _make_manifest_aligned_run(base_ref, t1_ids, pr_val, manifest_sha256=t1_sha).model_copy(
+            update={"solver_spec": ext_spec, "solver_metadata": binding.metadata}
+        )
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(rep.model_dump_json(), encoding="utf-8")
+    rb.clear_external_solver_cache()
+
+    cmp_ext = rb.run_comparisons_stage(
+        ["quantum"],
+        output_dir=out_dir,
+        results_dir=res_dir,
+        extra_solvers=[spec_seeded, spec_unseeded_ta],
+    )
+    q_ext = cmp_ext["paradigms"]["quantum"]
+    # Existing Track B families remain present and exclude pure Track A / seeded solvers
+    assert "vs_fpocket_volume_full" in q_ext
+    assert "vs_classical_leader_full" in q_ext
+    assert "vs_p2rank_full" in q_ext
+    assert [c["candidate_name"] for c in q_ext["vs_classical_leader_full"]["comparisons"]] == ["ctqw_rin_mohtashim"]
+    # Symmetrical seeded & Track A families are added with parity_comparable=True
+    assert q_ext["vs_naive_proximity_full"]["baseline_solver"] == "naive_proximity"
+    assert q_ext["vs_naive_proximity_full"]["comparisons"][0]["candidate_name"] == "ext_quantum_seeded_ta"
+    assert q_ext["vs_naive_proximity_full"]["comparisons"][0]["parity_comparable"] is True
+
+    assert q_ext["seeded_track_a_classical_leader"] == "stt_kirchhoff"
+    assert q_ext["vs_seeded_track_a_classical_leader_full"]["baseline_solver"] == "stt_kirchhoff"
+    assert (
+        q_ext["vs_seeded_track_a_classical_leader_full"]["comparisons"][0]["candidate_name"] == "ext_quantum_seeded_ta"
+    )
+    assert q_ext["vs_seeded_track_a_classical_leader_full"]["comparisons"][0]["parity_comparable"] is True
+
+    assert q_ext["vs_random_noise_full"]["baseline_solver"] == "random_noise"
+    assert q_ext["vs_random_noise_full"]["comparisons"][0]["candidate_name"] == "ext_quantum_unseeded_ta"
+    assert q_ext["vs_random_noise_full"]["comparisons"][0]["parity_comparable"] is True
+
+    assert q_ext["track_a_classical_leader"] == "essa_track_a"
+    assert q_ext["vs_track_a_classical_leader_full"]["baseline_solver"] == "essa_track_a"
+    assert q_ext["vs_track_a_classical_leader_full"]["comparisons"][0]["candidate_name"] == "ext_quantum_unseeded_ta"
+    assert q_ext["vs_track_a_classical_leader_full"]["comparisons"][0]["parity_comparable"] is True
+
+    # Mirror through distill_compact_results and validate Schema v4.0.0 DistilledParadigmComparisonsReport
+    written = rb.distill_compact_results(
+        ["quantum"],
+        output_dir=out_dir,
+        results_dir=res_dir,
+        verify_invariance=True,
+        extra_solvers=[spec_seeded, spec_unseeded_ta],
+    )
+    assert "quantum_tier1_comparisons.json" in written
+    distilled_doc = DistilledParadigmComparisonsReport.model_validate_json(
+        (res_dir / "quantum_tier1_comparisons.json").read_text(encoding="utf-8")
+    )
+    assert set(distilled_doc.families.keys()) == {
+        "vs_fpocket_volume_full",
+        "vs_classical_leader_full",
+        "vs_p2rank_full",
+        "vs_naive_proximity_full",
+        "vs_seeded_track_a_classical_leader_full",
+        "vs_random_noise_full",
+        "vs_track_a_classical_leader_full",
+    }
+    assert distilled_doc.seeded_track_a_classical_leader == "stt_kirchhoff"
+    assert distilled_doc.track_a_classical_leader == "essa_track_a"
+    assert distilled_doc.families["vs_seeded_track_a_classical_leader_full"].baseline_solver == "stt_kirchhoff"
+    assert distilled_doc.families["vs_track_a_classical_leader_full"].baseline_solver == "essa_track_a"
+
+
+def test_cli_forwards_save_connectivity_dir_and_null_replicate_controls(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """CLI exposes locked defaults and forwards --save-connectivity-dir and null-replicate flags cleanly to evaluate_solver."""
+    parser = rb.build_parser()
+    defaults = parser.parse_args([])
+    assert defaults.save_connectivity_dir is None
+    assert defaults.n_null_graph_replicates == 25
+    assert defaults.n_null_seed_replicates == 10
+
+    # Invalid negative / zero-in-full null replicate counts fail validation cleanly with rc=2
+    assert rb.main(["--stages", "full", "--mode", "full", "--n-null-graph-replicates", "0"]) == 2
+    assert rb.main(["--stages", "full", "--mode", "full", "--n-null-seed-replicates", "0"]) == 2
+    assert rb.main(["--stages", "full", "--mode", "fast", "--n-null-graph-replicates", "-1"]) == 2
+
+    # Single-solver CLI call forwards exact save_connectivity_dir and custom null replicates to evaluate_solver
+    t1_manifest, t1_sha, _ = rb._load_and_verify_tier_manifest(rb.REPO_ROOT, rb.LOCKED_TIER)
+    t1_ids = [e.target_id for e in t1_manifest.entries]
+    captured: list[dict[str, Any]] = []
+
+    def _spy_evaluate_solver(solver_obj: Any, **kwargs: Any) -> EvaluationRunReport:
+        captured.append(
+            {
+                "solver": solver_obj.metadata.solver_name,
+                "save_connectivity_dir": kwargs.get("save_connectivity_dir"),
+                "n_null_graph_replicates": kwargs.get("n_null_graph_replicates"),
+                "n_null_seed_replicates": kwargs.get("n_null_seed_replicates"),
+            }
+        )
+        rep = _make_manifest_aligned_run(
+            solver_obj.metadata.solver_name,
+            list(kwargs.get("target_ids") or t1_ids),
+            0.12,
+            tier=str(kwargs.get("tier", rb.LOCKED_TIER)),
+            manifest_sha256=t1_sha,
+        )
+        out_p = kwargs.get("output_path")
+        if out_p is not None:
+            Path(out_p).parent.mkdir(parents=True, exist_ok=True)
+            Path(out_p).write_text(rep.model_dump_json(), encoding="utf-8")
+        return rep
+
+    monkeypatch.setattr(rb, "evaluate_solver", _spy_evaluate_solver)
+    conn_dir = tmp_path / "conn_out"
+    rc = rb.main(
+        [
+            "--solvers",
+            "rin_betweenness",
+            "--stages",
+            "full",
+            "--mode",
+            "fast",
+            "--targets",
+            t1_ids[0],
+            "--output-dir",
+            str(tmp_path / "runs"),
+            "--save-connectivity-dir",
+            str(conn_dir),
+            "--n-null-graph-replicates",
+            "4",
+            "--n-null-seed-replicates",
+            "2",
+            "--no-verify-invariance",
+        ]
+    )
+    assert rc == 0
+    assert len(captured) == 1
+    assert captured[0]["solver"] == "rin_betweenness"
+    assert captured[0]["save_connectivity_dir"] == conn_dir.resolve()
+    assert captured[0]["n_null_graph_replicates"] == 4
+    assert captured[0]["n_null_seed_replicates"] == 2
+
+    # Multi-solver evaluation namespaces save_connectivity_dir per solver to prevent .npz clobbering
+    captured.clear()
+    rc_multi = rb.main(
+        [
+            "--solvers",
+            "rin_betweenness",
+            "essa_track_a",
+            "--stages",
+            "full",
+            "--mode",
+            "fast",
+            "--targets",
+            t1_ids[0],
+            "--output-dir",
+            str(tmp_path / "runs_multi"),
+            "--save-connectivity-dir",
+            str(conn_dir),
+            "--n-null-graph-replicates",
+            "3",
+            "--n-null-seed-replicates",
+            "1",
+            "--no-verify-invariance",
+        ]
+    )
+    assert rc_multi == 0
+    assert len(captured) == 2
+    assert captured[0]["save_connectivity_dir"] == conn_dir.resolve() / "rin_betweenness"
+    assert captured[1]["save_connectivity_dir"] == conn_dir.resolve() / "essa_track_a"
+    assert all(c["n_null_graph_replicates"] == 3 and c["n_null_seed_replicates"] == 1 for c in captured)
+
+
+def test_four_way_track_seed_dispatch_zero_leakage_routing_and_raw_version_compat(
+    tmp_path: Path,
+) -> None:
+    """Simultaneous Track A/B seeded & unseeded solvers dispatch cleanly across full and zero-leakage tables, accepting 0.6.0 raw runs."""
+    t1_manifest, t1_sha, _ = rb._load_and_verify_tier_manifest(rb.REPO_ROOT, rb.LOCKED_TIER)
+    t1_ids = [e.target_id for e in t1_manifest.entries]
+    prior_hv = "0.6." + "0"
+
+    ext_mod = tmp_path / "ext_hybrid_ta.py"
+    ext_mod.write_text(
+        "\n".join(
+            [
+                "from evalpipe.contract import SolverMetadata, SolverOutput",
+                "class SeededTrackAHybrid:",
+                "    metadata = SolverMetadata(",
+                "        solver_name='ext_hyb_seeded_ta',",
+                "        family='hybrid_seeded_ta',",
+                "        paradigm='hybrid_prior',",
+                "        taxonomy_group='hybrid',",
+                "        hybrid_subtype='H-CC',",
+                "        track='A',",
+                "        uses_orthosteric_seed=True,",
+                "        uses_custom_graph=False,",
+                "        consumes_canonical_graph=True,",
+                "        uses_external_ml=False,",
+                "    )",
+                "    def solve(self, st, gr, ortho, *, seed=42):",
+                "        return SolverOutput(target_id=st.pdb_id, residue_keys=[r.key for r in st.residues],",
+                "                            residue_scores=[0.1]*len(st.residues), metadata=self.metadata)",
+                "class UnseededTrackAHybrid:",
+                "    metadata = SolverMetadata(",
+                "        solver_name='ext_hyb_unseeded_ta',",
+                "        family='hybrid_unseeded_ta',",
+                "        paradigm='hybrid_prior',",
+                "        taxonomy_group='hybrid',",
+                "        hybrid_subtype='H-CC',",
+                "        track='A',",
+                "        uses_orthosteric_seed=False,",
+                "        uses_custom_graph=False,",
+                "        consumes_canonical_graph=True,",
+                "        uses_external_ml=False,",
+                "    )",
+                "    def solve(self, st, gr, ortho, *, seed=42):",
+                "        return SolverOutput(target_id=st.pdb_id, residue_keys=[r.key for r in st.residues],",
+                "                            residue_scores=[0.2]*len(st.residues), metadata=self.metadata)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    spec_sta = f"{ext_mod}:SeededTrackAHybrid"
+    spec_uta = f"{ext_mod}:UnseededTrackAHybrid"
+
+    out_dir = tmp_path / "runs"
+    res_dir = tmp_path / "results"
+
+    # Seed classical Track A/B (both seeded & unseeded) + p2rank + hybrid unseeded (apop, deepallo) & seeded (allopred)
+    # Stamp half of raw reports with compatible prior harness_version (0.6.0) to verify backward compatibility.
+    seeded_specs = (
+        ("fpocket_volume", 0.12, prior_hv),
+        ("pykvfinder", 0.15, prior_hv),
+        ("p2rank", 0.13, prior_hv),
+        ("random_noise", 0.05, prior_hv),
+        ("naive_proximity", 0.03, prior_hv),
+        ("rin_betweenness", 0.09, rb.HARNESS_VERSION),
+        ("essa_track_a", 0.07, rb.HARNESS_VERSION),
+        ("bond_to_bond_track_a", 0.08, prior_hv),
+        ("stt_kirchhoff", 0.05, rb.HARNESS_VERSION),
+        ("sbsmma", 0.11, prior_hv),
+        ("ohm", 0.04, rb.HARNESS_VERSION),
+        ("apop", 0.16, prior_hv),
+        ("deepallo", 0.21, prior_hv),
+        ("allopred", 0.14, prior_hv),
+    )
+    for sname, pr, hv in seeded_specs:
+        rp = rb.run_report_path(out_dir, sname, "full")
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rep = _make_manifest_aligned_run(sname, t1_ids, pr, manifest_sha256=t1_sha).model_copy(
+            update={"harness_version": hv}
+        )
+        rp.write_text(rep.model_dump_json(), encoding="utf-8")
+
+    # Add external Track A seeded & unseeded hybrid reports
+    for ext_spec, base_ref, pr_val in (
+        (spec_sta, "bond_to_bond_track_a", 0.12),
+        (spec_uta, "rin_betweenness", 0.13),
+    ):
+        binding = rb.resolve_external_solver_spec(ext_spec)
+        rp = rb.run_report_path(out_dir, binding.solver_name, "full")
+        rep = _make_manifest_aligned_run(base_ref, t1_ids, pr_val, manifest_sha256=t1_sha).model_copy(
+            update={"solver_spec": ext_spec, "solver_metadata": binding.metadata, "harness_version": prior_hv}
+        )
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(rep.model_dump_json(), encoding="utf-8")
+    rb.clear_external_solver_cache()
+
+    # Verify compatible prior aggregate (0.6.0) is accepted while incompatible (0.5.0) is rejected
+    agg_path = out_dir / "compat_agg.json"
+    agg_path.write_text(
+        json.dumps(
+            {
+                "eval_mode": "full",
+                "seed": 42,
+                "beta": 0.5,
+                "manifest_sha256": t1_sha,
+                "harness_version": prior_hv,
+                "n_targets": len(t1_ids),
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        rb._load_verified_aggregate(
+            agg_path,
+            expected_eval_mode="full",
+            expected_seed=42,
+            expected_beta=0.5,
+            expected_manifest_sha256=t1_sha,
+            expected_harness_version=rb.HARNESS_VERSION,
+            expected_n_targets=len(t1_ids),
+        )
+        is not None
+    )
+    agg_path.write_text(
+        json.dumps(
+            {
+                "eval_mode": "full",
+                "seed": 42,
+                "beta": 0.5,
+                "manifest_sha256": t1_sha,
+                "harness_version": "0.5.0",
+                "n_targets": len(t1_ids),
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        rb._load_verified_aggregate(
+            agg_path,
+            expected_eval_mode="full",
+            expected_seed=42,
+            expected_beta=0.5,
+            expected_manifest_sha256=t1_sha,
+            expected_harness_version=rb.HARNESS_VERSION,
+            expected_n_targets=len(t1_ids),
+        )
+        is None
+    )
+
+    cmp_out = rb.run_comparisons_stage(
+        ["hybrid"],
+        output_dir=out_dir,
+        results_dir=res_dir,
+        extra_solvers=[spec_sta, spec_uta],
+    )
+    assert cmp_out["harness_version"] == rb.HARNESS_VERSION
+    hyb = cmp_out["paradigms"]["hybrid"]
+
+    # 1. Unseeded Track B excludes seeded allopred and both Track A solvers
+    assert {c["candidate_name"] for c in hyb["vs_classical_leader_full"]["comparisons"]} == {"apop", "deepallo"}
+    assert {c["candidate_name"] for c in hyb["vs_fpocket_volume_full"]["comparisons"]} == {"apop", "deepallo"}
+    assert {c["candidate_name"] for c in hyb["vs_p2rank_full"]["comparisons"]} == {"apop", "deepallo"}
+    # 2. Seeded Track B compares allopred cleanly vs best seeded Track B classical leader (sbsmma)
+    assert hyb["seeded_track_b_classical_leader"] == "sbsmma"
+    assert [c["candidate_name"] for c in hyb["vs_seeded_track_b_classical_leader_full"]["comparisons"]] == ["allopred"]
+    assert hyb["vs_seeded_track_b_classical_leader_full"]["comparisons"][0]["parity_comparable"] is True
+    # 3. Seeded Track A compares ext_hyb_seeded_ta vs naive_proximity and bond_to_bond_track_a
+    assert hyb["seeded_track_a_classical_leader"] == "bond_to_bond_track_a"
+    assert [c["candidate_name"] for c in hyb["vs_naive_proximity_full"]["comparisons"]] == ["ext_hyb_seeded_ta"]
+    assert [c["candidate_name"] for c in hyb["vs_seeded_track_a_classical_leader_full"]["comparisons"]] == [
+        "ext_hyb_seeded_ta"
+    ]
+    # 4. Unseeded Track A compares ext_hyb_unseeded_ta vs random_noise and rin_betweenness
+    assert hyb["track_a_classical_leader"] == "rin_betweenness"
+    assert [c["candidate_name"] for c in hyb["vs_random_noise_full"]["comparisons"]] == ["ext_hyb_unseeded_ta"]
+    assert [c["candidate_name"] for c in hyb["vs_track_a_classical_leader_full"]["comparisons"]] == [
+        "ext_hyb_unseeded_ta"
+    ]
+
+    # Distill and verify all leader provenance fields + all 7 zero-leakage baseline columns
+    written = rb.distill_compact_results(
+        ["hybrid"],
+        output_dir=out_dir,
+        results_dir=res_dir,
+        verify_invariance=True,
+        extra_solvers=[spec_sta, spec_uta],
+    )
+    assert "hybrid_tier1_comparisons.json" in written
+    assert "hybrid_tier1_leakage_comparisons.json" in written
+
+    comp_doc = DistilledParadigmComparisonsReport.model_validate_json(
+        (res_dir / "hybrid_tier1_comparisons.json").read_text(encoding="utf-8")
+    )
+    assert comp_doc.harness_version == rb.HARNESS_VERSION
+    assert comp_doc.classical_leader == "pykvfinder"
+    assert comp_doc.seeded_track_b_classical_leader == "sbsmma"
+    assert comp_doc.seeded_track_a_classical_leader == "bond_to_bond_track_a"
+    assert comp_doc.track_a_classical_leader == "rin_betweenness"
+
+    leak_doc = DistilledLeakageComparisonReport.model_validate_json(
+        (res_dir / "hybrid_tier1_leakage_comparisons.json").read_text(encoding="utf-8")
+    )
+    assert leak_doc.harness_version == rb.HARNESS_VERSION
+    assert leak_doc.seeded_track_b_classical_leader == "sbsmma"
+    assert leak_doc.seeded_track_a_classical_leader == "bond_to_bond_track_a"
+    assert leak_doc.track_a_classical_leader == "rin_betweenness"
+
+    l2_by_name = {r.solver_name: r for r in leak_doc.zero_leakage_l2_l3}
+    # Unseeded Track B row -> vs_fpocket_volume, vs_classical_leader, vs_p2rank ONLY
+    assert l2_by_name["deepallo"].vs_classical_leader is not None
+    assert l2_by_name["deepallo"].vs_classical_leader.baseline_name == "pykvfinder"
+    assert l2_by_name["deepallo"].vs_fpocket_volume is not None
+    assert l2_by_name["deepallo"].vs_p2rank is not None
+    assert l2_by_name["deepallo"].vs_seeded_classical_leader is None
+    # Seeded Track B row -> vs_seeded_classical_leader (sbsmma) ONLY (m=1, NOT pooled with Track A)
+    assert l2_by_name["allopred"].vs_seeded_classical_leader is not None
+    assert l2_by_name["allopred"].vs_seeded_classical_leader.baseline_name == "sbsmma"
+    assert l2_by_name["allopred"].vs_seeded_classical_leader.n_family_tests == 1
+    assert l2_by_name["allopred"].vs_classical_leader is None
+    assert l2_by_name["allopred"].vs_fpocket_volume is None
+    # Seeded Track A row -> vs_naive_proximity + vs_seeded_classical_leader (bond_to_bond_track_a, m=1)
+    assert l2_by_name["ext_hyb_seeded_ta"].vs_naive_proximity is not None
+    assert l2_by_name["ext_hyb_seeded_ta"].vs_seeded_classical_leader is not None
+    assert l2_by_name["ext_hyb_seeded_ta"].vs_seeded_classical_leader.baseline_name == "bond_to_bond_track_a"
+    assert l2_by_name["ext_hyb_seeded_ta"].vs_seeded_classical_leader.n_family_tests == 1
+    assert l2_by_name["ext_hyb_seeded_ta"].vs_classical_leader is None
+    # Unseeded Track A row -> vs_random_noise + vs_track_a_classical_leader (rin_betweenness)
+    assert l2_by_name["ext_hyb_unseeded_ta"].vs_random_noise is not None
+    assert l2_by_name["ext_hyb_unseeded_ta"].vs_track_a_classical_leader is not None
+    assert l2_by_name["ext_hyb_unseeded_ta"].vs_track_a_classical_leader.baseline_name == "rin_betweenness"
+    assert l2_by_name["ext_hyb_unseeded_ta"].vs_classical_leader is None
+
+
+def test_zero_leakage_holm_groups_seeded_track_a_and_track_b_separately(tmp_path: Path) -> None:
+    """Zero-leakage Holm adjusts Track A (bond_to_bond_track_a) and Track B (sbsmma) seeded baselines separately (m=1 each)."""
+    t1_manifest, t1_sha, _ = rb._load_and_verify_tier_manifest(rb.REPO_ROOT, rb.LOCKED_TIER)
+    t1_ids = [e.target_id for e in t1_manifest.entries]
+
+    ext_mod = tmp_path / "ext_seeded_ta_holm.py"
+    ext_mod.write_text(
+        "\n".join(
+            [
+                "from evalpipe.contract import SolverMetadata, SolverOutput",
+                "class SeededTrackAHybridHolm:",
+                "    metadata = SolverMetadata(",
+                "        solver_name='ext_hyb_seeded_ta_holm',",
+                "        family='hybrid_seeded_ta',",
+                "        paradigm='hybrid_prior',",
+                "        taxonomy_group='hybrid',",
+                "        hybrid_subtype='H-CC',",
+                "        track='A',",
+                "        uses_orthosteric_seed=True,",
+                "        uses_custom_graph=False,",
+                "        consumes_canonical_graph=True,",
+                "        uses_external_ml=False,",
+                "    )",
+                "    def solve(self, st, gr, ortho, *, seed=42):",
+                "        return SolverOutput(target_id=st.pdb_id, residue_keys=[r.key for r in st.residues],",
+                "                            residue_scores=[0.1]*len(st.residues), metadata=self.metadata)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    spec_sta = f"{ext_mod}:SeededTrackAHybridHolm"
+    out_dir = tmp_path / "runs"
+    res_dir = tmp_path / "results"
+
+    def _write_varied_run(
+        sname: str,
+        pr_values: list[float],
+        *,
+        base_ref: str | None = None,
+        ext_spec: str | None = None,
+        meta_override: SolverMetadata | None = None,
+    ) -> None:
+        rep = _make_manifest_aligned_run(base_ref or sname, t1_ids, float(np.mean(pr_values)), manifest_sha256=t1_sha)
+        new_recs = [r.model_copy(update={"pr_auc": float(v)}) for r, v in zip(rep.records, pr_values, strict=True)]
+        updates: dict[str, Any] = {"records": new_recs}
+        if ext_spec is not None:
+            updates["solver_spec"] = ext_spec
+        if meta_override is not None:
+            updates["solver_metadata"] = meta_override
+        rep = rep.model_copy(update=updates)
+        rp = rb.run_report_path(out_dir, sname, "full")
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(rep.model_dump_json(), encoding="utf-8")
+
+    # Build paired scores with moderate wins/losses so 0.01 < p_one_sided_greater < 0.40 (sensitive to m=1 vs m=2)
+    base_prs = [0.10] * len(t1_ids)
+    cand_prs = [0.15 if idx % 3 != 0 else 0.07 for idx in range(len(t1_ids))]
+    _write_varied_run("fpocket_volume", base_prs)
+    _write_varied_run("pykvfinder", base_prs)
+    _write_varied_run("p2rank", base_prs)
+    _write_varied_run("naive_proximity", [0.03] * len(t1_ids))
+    _write_varied_run("bond_to_bond_track_a", base_prs)
+    _write_varied_run("sbsmma", base_prs)
+    _write_varied_run("allopred", cand_prs)
+
+    binding = rb.resolve_external_solver_spec(spec_sta)
+    _write_varied_run(
+        binding.solver_name,
+        cand_prs,
+        base_ref="bond_to_bond_track_a",
+        ext_spec=spec_sta,
+        meta_override=binding.metadata,
+    )
+    rb.clear_external_solver_cache()
+
+    cmp_out = rb.run_comparisons_stage(
+        ["hybrid"],
+        output_dir=out_dir,
+        results_dir=res_dir,
+        extra_solvers=[spec_sta],
+    )
+    hyb = cmp_out["paradigms"]["hybrid"]
+    for key in ("zero_leakage_l2_l3", "zero_leakage_strict_l0"):
+        by_name = {r["solver_name"]: r for r in hyb[key]}
+        tb_pair = by_name["allopred"]["vs_seeded_classical_leader"]
+        ta_pair = by_name["ext_hyb_seeded_ta_holm"]["vs_seeded_classical_leader"]
+        assert tb_pair["baseline_name"] == "sbsmma"
+        assert ta_pair["baseline_name"] == "bond_to_bond_track_a"
+        assert tb_pair["n_family_tests"] == 1
+        assert ta_pair["n_family_tests"] == 1
+        tb_p1 = tb_pair["neutral_superiority_gate"]["pr_auc_gate"]["wilcoxon"]["p_one_sided_greater"]
+        tb_ph = tb_pair["neutral_superiority_gate"]["pr_auc_gate"]["p_holm"]
+        ta_p1 = ta_pair["neutral_superiority_gate"]["pr_auc_gate"]["wilcoxon"]["p_one_sided_greater"]
+        ta_ph = ta_pair["neutral_superiority_gate"]["pr_auc_gate"]["p_holm"]
+        assert 0.0 < tb_p1 < 0.45
+        assert 0.0 < ta_p1 < 0.45
+        assert tb_ph == pytest.approx(tb_p1)
+        assert ta_ph == pytest.approx(ta_p1)

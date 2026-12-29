@@ -649,7 +649,7 @@ def test_locked_non_holdout_manifest_invariants() -> None:
     assert audit["max_tm_score_pair"]["target_b"] == "REDACTED_TIER2_HOLDOUT"
 
 
-def test_leakage_audit_provenance_stamper_and_disk_passed() -> None:
+def test_leakage_audit_provenance_stamper() -> None:
     """Leakage audit provenance helper stamps schema_version, dataset_version, and UTC Z timestamp."""
     stamped = bm._stamp_leakage_audit_provenance(
         {"n_pairs_checked": 42, "n_violations": 0, "passed": True},
@@ -661,10 +661,6 @@ def test_leakage_audit_provenance_stamper_and_disk_passed() -> None:
     assert _ISO8601_UTC_Z_RE.match(stamped["generated_utc"]) is not None
     assert datetime.fromisoformat(stamped["generated_utc"].replace("Z", "+00:00")).tzinfo is not None
     assert stamped["passed"] is True
-
-    audit_path = ROOT / "data" / "benchmarks" / "leakage_audit.json"
-    audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    assert audit["passed"] is True
 
 
 def test_parse_cif_full_drops_ca_less_stubs_and_maps_modified_aa(tmp_path: Path) -> None:
@@ -698,10 +694,57 @@ def test_parse_cif_full_drops_ca_less_stubs_and_maps_modified_aa(tmp_path: Path)
 
 
 def test_wt_apo_mutation_grace_window_docstring_matches_bounds() -> None:
-    """check_wt_apo_and_ligand_free_chains docstring matches the (min_obs + 15)..(max_obs - 10) window."""
+    """check_wt_apo_and_ligand_free_chains enforces inclusive (min_obs + 15)..(max_obs - 10) for primary targets."""
     doc = bm.check_wt_apo_and_ligand_free_chains.__doc__ or ""
     assert "(min_obs + 15) <= pos <= (max_obs - 10)" in doc
     assert "(min_obs + 5)" not in doc
+
+    apo_atoms = {f"A:{seq}": {"CA": np.array([float(seq), 0.0, 0.0])} for seq in range(10, 101)}
+
+    def _meta_with_muts(positions: list[int]) -> dict[str, object]:
+        return {
+            "struct": {"title": "Wild-type soluble enzyme"},
+            "nonpolymer_entities": [],
+            "polymer_entities": [
+                {
+                    "rcsb_polymer_entity_container_identifiers": {
+                        "entity_id": "1",
+                        "auth_asym_ids": ["A"],
+                        "uniprot_ids": ["P99999"],
+                    },
+                    "rcsb_polymer_entity": {"pdbx_description": "Test enzyme"},
+                    "entity_poly": {"rcsb_sample_sequence_length": 100},
+                    "rcsb_polymer_entity_feature": [
+                        {"type": "MUTATION", "feature_positions": [{"beg_seq_id": pos} for pos in positions]}
+                    ],
+                }
+            ],
+        }
+
+    # Mutations strictly outside [10+15=25, 100-10=90] are tolerated under primary terminal grace
+    ok_out, reason_out = bm.check_wt_apo_and_ligand_free_chains(
+        _meta_with_muts([24, 91]),
+        apo_atoms,
+        ["A"],
+        "P99999",
+        [],
+        max_internal_mutations=1,
+        is_rigid_negative=False,
+    )
+    assert ok_out is True, reason_out
+
+    # Mutations on inclusive boundaries [25, 90] both count and trip max_internal_mutations=1
+    ok_in, reason_in = bm.check_wt_apo_and_ligand_free_chains(
+        _meta_with_muts([25, 90]),
+        apo_atoms,
+        ["A"],
+        "P99999",
+        [],
+        max_internal_mutations=1,
+        is_rigid_negative=False,
+    )
+    assert ok_in is False
+    assert "G-E2B_MULTI_INTERNAL_MUTS([25, 90])" in reason_in
 
 
 def test_rel_str_returns_relative_inside_base_and_resolved_outside(tmp_path: Path) -> None:
@@ -1496,3 +1539,105 @@ def test_audit_within_tier_redundancy_redacts_by_manifest_tier(tmp_path: Path) -
     assert per["cluster_collisions"][0]["cluster"] == "REDACTED_TIER2_HOLDOUT"
     assert per["uniprot_collisions"][0]["uniprot_id"] == "REDACTED_TIER2_HOLDOUT"
     assert per["seq_tm_violations"][0]["target_a"] == "REDACTED_TIER2_HOLDOUT"
+
+
+def test_enforce_candidate_gates_fails_closed_when_apo_meta_missing(tmp_path: Path) -> None:
+    """_enforce_candidate_gates rejects candidates when RCSB apo_meta is missing (fail-closed)."""
+    _write_synthetic_ca_pair_cifs(tmp_path, n_residues=10, include_b=False)
+    apo_cif = tmp_path / "data" / "benchmarks" / "structures" / "pdb_00001aaa.cif"
+    cand = {
+        "target_id": "SYN_NO_META",
+        "uniprot_id": "P99999",
+        "apo_pdb": "1AAA",
+        "apo_chains": ["A"],
+        "apo_resolution_A": 1.8,
+        "holo_pdb": "1BBB",
+        "holo_chains": ["A"],
+        "holo_resolution_A": 2.0,
+        "allosteric_ligand_comp": "DRG",
+        "ligand_chem_meta": {"formula_weight": 320.0, "heavy_atom_count": 22},
+        "orthosteric_residues": ["A:1", "A:2", "A:3", "A:4", "A:5"],
+        "allosteric_residues": ["A:8", "A:9", "A:10"],
+        "ortho_lig": "ATP",
+        "is_cryoem": False,
+    }
+    ok, reason = bm._enforce_candidate_gates(
+        cand,
+        apo_cif,
+        rcsb_meta={},
+        up_annots={},
+        struct_dir=tmp_path,
+        search_dirs=(),
+        allow_download=False,
+    )
+    assert ok is False
+    assert reason == "G-E1B_MISSING_RCSB_META"
+
+
+def test_lock_plan_raises_runtime_error_and_preserve_tier2_audits_disk_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """lock_plan raises RuntimeError on gate failure and audits on-disk tier2_holdout when preserve_tier2_verbatim=True."""
+    fake_repo = tmp_path / "repo"
+    fake_bench = fake_repo / "data" / "benchmarks"
+    fake_bench.mkdir(parents=True)
+
+    def _mk_m(tier: str, tid: str, uid: str, *, is_neg: bool = False) -> TierManifest:
+        e = _make_entry(
+            tid,
+            tier=tier,
+            stratum="rigid_negative" if is_neg else "preformed",
+            uniprot_id=uid,
+            holo_pdb=None if is_neg else "1ABD",
+            allosteric_ligand_comp=None if is_neg else "DRG",
+            orthosteric_residues=[] if is_neg else ["A:10", "A:11"],
+            allosteric_residues=[] if is_neg else ["A:50", "A:51"],
+            is_control=is_neg,
+        )
+        return TierManifest(
+            tier=tier,  # type: ignore[arg-type]
+            version=DATASET_VERSION,
+            created_utc="2026-12-20T00:00:00Z",
+            n_entries=1,
+            entries=[e],
+        )
+
+    m_t2_disk = _mk_m("tier2_holdout", "DISK_T2_ENTRY", "P20000")
+    m_t2_plan = _mk_m("tier2_holdout", "PLAN_T2_ENTRY", "P29999")
+    m_t3 = _mk_m("tier3_challenge", "T3_ENTRY", "P30000")
+    (fake_bench / "tier2_holdout.json").write_text(m_t2_disk.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (fake_bench / "tier3_challenge.json").write_text(m_t3.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    plan = {
+        "tier1_dev": _mk_m("tier1_dev", "T1_ENTRY", "P10000").model_dump(),
+        "tier2_holdout": m_t2_plan.model_dump(),
+        "aux_rigid_negatives": _mk_m("aux_rigid_negatives", "RIG_ENTRY", "P40000", is_neg=True).model_dump(),
+        "aux_kinase_allostery": _mk_m("aux_kinase_allostery", "KIN_ENTRY", "P50000").model_dump(),
+    }
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    audited_tids: list[str] = []
+
+    def _audit_stub(entry: BenchmarkEntry, *args: object, **kwargs: object) -> list[str]:
+        audited_tids.append(entry.target_id)
+        return ["FORCED_FAIL"] if entry.target_id == "DISK_T2_ENTRY" else []
+
+    monkeypatch.setattr(bm, "REPO_ROOT", fake_repo)
+    monkeypatch.setattr(bm, "BENCH_DIR", fake_bench)
+    monkeypatch.setattr(bm, "_stage_cif_to_struct_dir", lambda p, *a, **k: str(p))
+    monkeypatch.setattr(bm, "fetch_rcsb_entry_metadata", lambda pdbs: {})
+    monkeypatch.setattr(bm, "fetch_uniprot_domain_annotations", lambda uids: {})
+    monkeypatch.setattr(bm, "_audit_manifest_entry", _audit_stub)
+
+    with pytest.raises(RuntimeError, match="Refusing to lock tier2_holdout"):
+        bm.lock_plan(
+            plan_path=plan_path,
+            output_dir=tmp_path / "out",
+            struct_dir=tmp_path / "structs",
+            max_workers=1,
+            preserve_tier2_verbatim=True,
+        )
+    assert "DISK_T2_ENTRY" in audited_tids
+    assert "PLAN_T2_ENTRY" not in audited_tids

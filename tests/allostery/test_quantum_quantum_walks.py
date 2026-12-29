@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 from scipy.linalg import expm
 
-from allostery._shared import degrade_structure_to_r3
 from allostery.interface import AllostericSolver, SolverMetadata, SolverOutput
 from allostery.quantum import (
     QUANTUM_SOLVER_REGISTRY,
@@ -27,7 +26,12 @@ from allostery.quantum.quantum_walks import (
     estimate_ctqw_elementary_resources,
     simulate_elementary_circuit_statevector,
 )
-from evalpipe.hygiene import CleanedStructure, GraphBundle, build_structural_graph
+from evalpipe.hygiene import (
+    CleanedStructure,
+    GraphBundle,
+    build_structural_graph,
+    downgrade_structure_to_r3_synthetic,
+)
 from evalpipe.models import ResidueInfo, ResolutionTier
 
 _ELEMENTARY_GATES: frozenset[str] = frozenset({"rz", "sx", "x", "cx"})
@@ -229,6 +233,17 @@ def test_uniform_prefix_state_prep_exact_all_k_le_16() -> None:
         assert res["n_2q_gates"] == exp_2q
 
 
+def _make_polypeptide_ca_coords(n_nodes: int, seed: int) -> np.ndarray:
+    """Generate realistic steric-free Cα-like 3D coordinates (3.8 A helix/turn with >=3.5 A separation)."""
+    rng = np.random.default_rng(seed)
+    idx = np.arange(n_nodes, dtype=np.float64)
+    # Gently curved 3D helix/coil with 2.3 A radius, 1.5 A/res rise, ~3.8 A sequential spacing
+    x = 2.6 * np.cos(1.7 * idx) + 0.25 * rng.normal(size=n_nodes)
+    y = 2.6 * np.sin(1.7 * idx) + 0.25 * rng.normal(size=n_nodes)
+    z = 1.6 * idx + 0.2 * np.sin(0.5 * idx)
+    return np.column_stack([x, y, z])
+
+
 def test_ctqw_biological_residue_ordering_eliminates_lexicographic_cx_inflation(
     se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
 ) -> None:
@@ -305,17 +320,6 @@ def test_ctqw_biological_residue_ordering_eliminates_lexicographic_cx_inflation(
     C2 = np.asarray(out_x.connectivity_matrix, dtype=np.float64)[np.ix_(inv_perm, inv_perm)]
     assert float(np.max(np.abs(s1 - s2))) <= 1e-12
     assert float(np.max(np.abs(C1 - C2))) <= 1e-12
-
-
-def _make_polypeptide_ca_coords(n_nodes: int, seed: int) -> np.ndarray:
-    """Generate realistic steric-free Cα-like 3D coordinates (3.8 A helix/turn with >=3.5 A separation)."""
-    rng = np.random.default_rng(seed)
-    idx = np.arange(n_nodes, dtype=np.float64)
-    # Gently curved 3D helix/coil with 2.3 A radius, 1.5 A/res rise, ~3.8 A sequential spacing
-    x = 2.6 * np.cos(1.7 * idx) + 0.25 * rng.normal(size=n_nodes)
-    y = 2.6 * np.sin(1.7 * idx) + 0.25 * rng.normal(size=n_nodes)
-    z = 1.6 * idx + 0.2 * np.sin(0.5 * idx)
-    return np.column_stack([x, y, z])
 
 
 @pytest.mark.parametrize(("n_nodes", "trotter_steps"), [(4, 8), (7, 12), (9, 12), (12, 16), (16, 20)])
@@ -414,7 +418,7 @@ def test_ctqw_rin_mohtashim_r3_native_parity_and_invariance(
     se3_permute: Callable[..., tuple[CleanedStructure, GraphBundle, np.ndarray]],
 ) -> None:
     struct, graph, ortho = make_synthetic_protein(n_res=20)
-    r3_struct, r3_graph = degrade_structure_to_r3(struct, beta=0.5)
+    r3_struct, r3_graph = downgrade_structure_to_r3_synthetic(struct, beta=0.5)
 
     solver = CTQWRINMohtashimSolver()
     out_r1 = SolverOutput.model_validate(solver.solve(struct, graph, ortho, seed=42))

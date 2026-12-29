@@ -4,7 +4,7 @@ Single registry-driven CLI covering all 5 MECE paradigms (``classical``,
 ``traditional_ml``, ``deep_learning``, ``hybrid``, ``quantum``), opt-in
 quarantined PAVA-detrended companions (``--include-ablations``), and external
 collaborator solver specs (``submissions/<name>/solver.py:ClassName`` or
-``pkg.module:ClassName``) under ``evalpipe 0.6.0`` / Protocol v3.5.
+``pkg.module:ClassName``) under ``evalpipe 0.6.1`` / Protocol v3.5.
 
 Directory layout under ``--output-dir`` (default: gitignored ``outputs/runs``):
 - ``<output-dir>/<paradigm>/runs/<solver>_tier1_<mode>.json``
@@ -59,6 +59,7 @@ from allostery.registry import (
     total_active_solvers,
 )
 from evalpipe import (
+    COMPATIBLE_RAW_HARNESS_VERSIONS,
     DATASET_VERSION,
     DISTILLED_SCHEMA_VERSION,
     HARNESS_VERSION,
@@ -136,8 +137,9 @@ DEFAULT_SEED = 42
 DEFAULT_BETA = 0.5
 DEFAULT_TIMEOUT_SEC = 7200.0
 DEFAULT_STALL_TIMEOUT_SEC = 300.0
+DEFAULT_N_NULL_GRAPH_REPLICATES = 25
+DEFAULT_N_NULL_SEED_REPLICATES = 10
 DEFAULT_N_SPATIAL_PERMUTATIONS = 50
-DEFAULT_PSEUDO_PATCH_SIZE = 12
 MAX_EXPERIMENT_JSON_BYTES = 256_000
 CLEAN_GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 ALLOW_DIRTY_GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}(?:-dirty)?$")
@@ -323,25 +325,6 @@ def _external_bindings_for_paradigm(paradigm: str) -> dict[str, ExternalSolverBi
     return {sname: b for sname, b in _EXTERNAL_SOLVERS.items() if b.paradigm_dir == pdir}
 
 
-def _is_classical_track_a_comparable(meta: SolverMetadata) -> bool:
-    """Return True iff a classical solver belongs in Track A comparison families.
-
-    Matches ``evalpipe.compare._track_parity``: Track A solvers and canonical-graph
-    Track C solvers (``not uses_custom_graph and not uses_external_ml and consumes_canonical_graph``)
-    are comparable against Track A baselines (``random_noise`` / ``naive_proximity``).
-    """
-    if meta.track == "A":
-        return True
-    if meta.track == "C":
-        consumes_canon = (
-            bool(meta.consumes_canonical_graph)
-            if meta.consumes_canonical_graph is not None
-            else (not meta.uses_custom_graph)
-        )
-        return (not meta.uses_custom_graph) and (not meta.uses_external_ml) and consumes_canon
-    return False
-
-
 def _classical_comparison_track_lists(
     extra_classical_names: list[str] | set[str] | tuple[str, ...] | None = None,
 ) -> tuple[list[str], list[str]]:
@@ -350,7 +333,9 @@ def _classical_comparison_track_lists(
     tb_names = list(list_solvers("classical", track="B", include_ablations=False))
 
     def _route_meta(sname: str, meta: SolverMetadata | None) -> None:
-        if meta is not None and _is_classical_track_a_comparable(meta):
+        if meta is not None and meta.taxonomy_group == "sanity_control":
+            return
+        if meta is not None and _is_track_a_canonical_compatible(meta):
             if sname not in ta_names:
                 ta_names.append(sname)
         elif sname not in tb_names:
@@ -372,6 +357,8 @@ def _classical_comparison_track_lists(
     )
     for ext_name in ext_names:
         ext_binding = _EXTERNAL_SOLVERS.get(ext_name)
+        if ext_binding is not None and ext_binding.metadata.taxonomy_group == "sanity_control":
+            continue
         _route_meta(ext_name, ext_binding.metadata if ext_binding is not None else None)
     return ta_names, tb_names
 
@@ -393,8 +380,6 @@ def paradigm_dir_name(taxonomy_group: str) -> str:
     norm = PARADIGM_ALIASES.get(taxonomy_group.strip().lower(), taxonomy_group.strip().lower())
     if norm in ("classical", "sanity_control"):
         return "classical"
-    if norm in ("quantum", "quantum_propagator"):
-        return "quantum"
     return norm
 
 
@@ -770,6 +755,18 @@ def _strict_int(val: Any) -> int | None:
         return None
 
 
+def _harness_version_compatible(actual_hv: Any, expected_hv: str | None) -> bool:
+    """Return True iff ``actual_hv`` matches ``expected_hv`` or is a compatible raw harness version."""
+    if expected_hv is None:
+        return True
+    if actual_hv is None:
+        return False
+    actual_str = str(actual_hv)
+    if actual_str == str(expected_hv):
+        return True
+    return str(expected_hv) == HARNESS_VERSION and actual_str in COMPATIBLE_RAW_HARNESS_VERSIONS
+
+
 def _is_complete_run_report(
     rep: EvaluationRunReport,
     *,
@@ -808,7 +805,7 @@ def _is_complete_run_report(
             return False
     if expected_manifest_sha256 is not None and rep.manifest_sha256 != expected_manifest_sha256:
         return False
-    if expected_harness_version is not None and rep.harness_version != expected_harness_version:
+    if not _harness_version_compatible(rep.harness_version, expected_harness_version):
         return False
     if expected_solver_name is not None and rep.solver_metadata.solver_name != expected_solver_name:
         return False
@@ -926,10 +923,8 @@ def _bundle_provenance_matches(
         ex_sha = existing.get("manifest_sha256")
         if ex_sha is None or str(ex_sha) != str(manifest_sha256):
             return False
-    if harness_version is not None:
-        ex_hv = existing.get("harness_version")
-        if ex_hv is None or str(ex_hv) != str(harness_version):
-            return False
+    if not _harness_version_compatible(existing.get("harness_version"), harness_version):
+        return False
     if positive_manifest_sha256 is not None:
         ex_pos_sha = existing.get("positive_manifest_sha256")
         if ex_pos_sha is None or str(ex_pos_sha) != str(positive_manifest_sha256):
@@ -991,7 +986,7 @@ def _load_verified_run_report(
         reasons.append(f"beta={rep.beta!r}!={expected_beta!r}")
     if rep.manifest_sha256 != expected_manifest_sha256:
         reasons.append(f"manifest_sha256={rep.manifest_sha256[:12]}!={expected_manifest_sha256[:12]}")
-    if expected_harness_version is not None and rep.harness_version != expected_harness_version:
+    if not _harness_version_compatible(rep.harness_version, expected_harness_version):
         reasons.append(f"harness_version={rep.harness_version!r}!={expected_harness_version!r}")
     if expected_solver_name is not None and rep.solver_metadata.solver_name != expected_solver_name:
         reasons.append(f"solver_name={rep.solver_metadata.solver_name!r}!={expected_solver_name!r}")
@@ -1228,6 +1223,90 @@ def _unseeded_classical_track_b_solvers() -> set[str]:
     return eligible
 
 
+def _is_track_a_canonical_compatible(meta: SolverMetadata) -> bool:
+    """Return True iff ``meta`` is Track A or canonical-graph Track C (comparable to Track A)."""
+    if meta.track == "A":
+        return True
+    if meta.track == "C":
+        consumes_canon = (
+            bool(meta.consumes_canonical_graph)
+            if meta.consumes_canonical_graph is not None
+            else (not meta.uses_custom_graph)
+        )
+        return (not meta.uses_custom_graph) and (not meta.uses_external_ml) and consumes_canon
+    return False
+
+
+def _classical_solvers_by_regime(*, track: str, seeded: bool) -> set[str]:
+    """Return active Pure Classical solvers matching ``track`` and ``uses_orthosteric_seed == seeded``."""
+    eligible: set[str] = set()
+    for sname in list_solvers("classical", track=track, include_ablations=False):
+        if is_ablation_solver(sname):
+            continue
+        spec = get_solver_spec(sname, include_ablations=True)
+        if spec.is_ablation or spec.taxonomy_group != "classical" or spec.track != track:
+            continue
+        meta = SolverMetadata.model_validate(spec.load()().metadata)
+        if meta.uses_orthosteric_seed is seeded and not meta.uses_external_ml:
+            eligible.add(sname)
+    return eligible
+
+
+def _seeded_classical_track_a_solvers() -> set[str]:
+    """Return active seeded Track A Pure Classical solvers."""
+    return _classical_solvers_by_regime(track="A", seeded=True)
+
+
+def _seeded_classical_track_b_solvers() -> set[str]:
+    """Return active seeded Track B Pure Classical solvers."""
+    return _classical_solvers_by_regime(track="B", seeded=True)
+
+
+def _unseeded_classical_track_a_solvers() -> set[str]:
+    """Return active unseeded Track A Pure Classical solvers."""
+    return _classical_solvers_by_regime(track="A", seeded=False)
+
+
+def _validate_classical_leader_in(name: Any, eligible: set[str]) -> str | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    cleaned = name.strip()
+    return cleaned if cleaned in eligible else None
+
+
+def _validate_seeded_track_a_classical_leader(name: Any) -> str | None:
+    """Return cleaned solver name iff it is an active seeded Track A Pure Classical solver."""
+    return _validate_classical_leader_in(name, _seeded_classical_track_a_solvers())
+
+
+def _validate_seeded_track_b_classical_leader(name: Any) -> str | None:
+    """Return cleaned solver name iff it is an active seeded Track B Pure Classical solver."""
+    return _validate_classical_leader_in(name, _seeded_classical_track_b_solvers())
+
+
+def _validate_track_a_classical_leader(name: Any) -> str | None:
+    """Return cleaned solver name iff it is an active unseeded Track A Pure Classical solver."""
+    return _validate_classical_leader_in(name, _unseeded_classical_track_a_solvers())
+
+
+def _infer_family_baseline_name(p_comp: dict[str, Any], family_key: str, explicit_key: str) -> str | None:
+    """Resolve baseline solver name from explicit paradigm metadata or embedded family report."""
+    explicit = p_comp.get(explicit_key)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    blk = p_comp.get(family_key)
+    if isinstance(blk, dict):
+        base_solver = blk.get("baseline_solver")
+        if isinstance(base_solver, str) and base_solver.strip():
+            return base_solver.strip()
+        comps = blk.get("comparisons")
+        if isinstance(comps, list) and comps and isinstance(comps[0], dict):
+            bname = comps[0].get("baseline_name")
+            if isinstance(bname, str) and bname.strip():
+                return bname.strip()
+    return None
+
+
 def _has_matching_subset_reports(
     output_dir: Path,
     pdir: str,
@@ -1283,7 +1362,7 @@ def _has_matching_subset_reports(
             expected_target_ids=target_ids,
             expected_invariance_passed=expected_invariance_passed,
         )
-        if rep is not None and _report_invariance_parity(rep) is not None:
+        if rep is not None:
             return True
     return False
 
@@ -1307,11 +1386,14 @@ def _resolve_verified_run_report(
     warn_label: str = "report",
 ) -> tuple[Path, EvaluationRunReport] | tuple[None, None]:
     """Resolve and strictly verify the active run report for ``solver_name`` under full provenance."""
-    eff_sha = manifest_sha256 if manifest_sha256 is not None else _load_and_verify_tier_manifest(REPO_ROOT, tier)[1]
+    eff_sha = manifest_sha256
     canon_expected_ids = expected_target_ids
-    if canon_expected_ids is None:
-        canon_manifest, _, _ = _load_and_verify_tier_manifest(REPO_ROOT, tier)
-        canon_expected_ids = [e.target_id for e in canon_manifest.entries]
+    if eff_sha is None or canon_expected_ids is None:
+        canon_manifest, loaded_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, tier)
+        if eff_sha is None:
+            eff_sha = loaded_sha
+        if canon_expected_ids is None:
+            canon_expected_ids = [e.target_id for e in canon_manifest.entries]
 
     if target_ids is None:
         canon = run_report_path(output_dir, solver_name, mode, tier=tier)
@@ -1407,7 +1489,7 @@ def _is_complete_specificity_report(
         and rep.negative_manifest_sha256 != expected_negative_manifest_sha256
     ):
         return False
-    if expected_harness_version is not None and rep.harness_version != expected_harness_version:
+    if not _harness_version_compatible(rep.harness_version, expected_harness_version):
         return False
     if seed is not None:
         rep_seed = _strict_int(rep.seed)
@@ -1493,14 +1575,14 @@ def detect_classical_leader(
     Scans provenance-verified raw reports under ``<output_dir>/classical/runs/*_tier1_<mode>.json``
     (or matching subset reports under ``classical/runs/subsets/`` first when ``target_ids`` is
     provided, without mixing stale full-cohort runs with fresh subset runs) with
-    ``taxonomy_group == "classical"`` and ``not uses_orthosteric_seed`` first so fresh
-    evaluation runs (and ``--mode`` selection) are never shadowed by a stale summary in
-    ``results_dir`` and ``vs_classical_leader`` comparisons remain seed-regime comparable across
-    unseeded paradigms. When ``target_ids`` is provided, recomputes subset mean PR-AUC directly
-    from raw per-target records so excluded targets never bias leader selection. Falls back to
-    ``results_dir/classical_tier1_summary.json`` only when ``target_ids`` is ``None`` and BOTH
-    the summary provenance AND the underlying raw run report pass strict verification.
+    ``taxonomy_group == "classical"`` and ``not uses_orthosteric_seed`` so fresh evaluation runs
+    (and ``--mode`` selection) are never shadowed by stale summaries and ``vs_classical_leader``
+    comparisons remain seed-regime comparable across unseeded paradigms. When ``target_ids`` is
+    provided, recomputes subset mean PR-AUC directly from raw per-target records so excluded
+    targets never bias leader selection. The ``results_dir`` parameter is retained for caller
+    signature compatibility.
     """
+    _ = results_dir
     eff_seed = DEFAULT_SEED if seed is None else int(seed)
     eff_beta = DEFAULT_BETA if beta is None else float(beta)
     t1_manifest, loaded_sha, _ = _load_and_verify_tier_manifest(REPO_ROOT, LOCKED_TIER)
@@ -1553,7 +1635,7 @@ def detect_classical_leader(
                 required_target_ids=target_ids if (target_ids is not None and not use_subset_dir) else None,
                 expected_invariance_passed=expected_invariance_passed,
             )
-            if rep is None or _report_invariance_parity(rep) is None:
+            if rep is None:
                 continue
             meta = rep.solver_metadata
             if (
@@ -1572,84 +1654,7 @@ def detect_classical_leader(
     if best_name:
         return best_name
 
-    summary_path = results_dir / "classical_tier1_summary.json"
-    if target_ids is None and summary_path.exists():
-        data = _load_verified_aggregate(
-            summary_path,
-            expected_eval_mode=mode,
-            expected_seed=eff_seed,
-            expected_beta=eff_beta,
-            expected_manifest_sha256=eff_sha,
-            expected_harness_version=eff_hv,
-        )
-        if data is not None:
-            solvers_field = data.get("solvers", {})
-            rows = (
-                [{"solver_name": k, **v} for k, v in solvers_field.items() if isinstance(v, dict)]
-                if isinstance(solvers_field, dict)
-                else [r for r in solvers_field if isinstance(r, dict)]
-                if isinstance(solvers_field, list)
-                else []
-            )
-            candidates: list[tuple[float, str]] = []
-            for row in rows:
-                sname = str(row.get("solver_name", ""))
-                if not sname or sname not in eligible_classical_leaders:
-                    continue
-                row_meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-                tax = row.get("taxonomy_group") or row_meta.get("taxonomy_group")
-                track = row.get("track") or row_meta.get("track")
-                uses_ml = bool(row.get("uses_external_ml") or row_meta.get("uses_external_ml"))
-                uses_seed = bool(row.get("uses_orthosteric_seed") or row_meta.get("uses_orthosteric_seed"))
-                if (
-                    track == "B"
-                    and tax in {"classical", "classical_physics"}
-                    and not uses_ml
-                    and not uses_seed
-                    and sname not in {"random_noise", "naive_proximity"}
-                    and not is_ablation_solver(sname)
-                ):
-                    pr = row.get("mean_pr_auc")
-                    if pr is None and isinstance(row.get("overall"), dict):
-                        pr = row["overall"].get("mean_pr_auc")
-                    pr_f = _finite_float(pr)
-                    if pr_f is not None:
-                        candidates.append((pr_f, sname))
-            for _, cand_name in sorted(candidates, key=lambda kv: kv[0], reverse=True):
-                try:
-                    raw_path = run_report_path(output_dir, cand_name, mode)
-                except KeyError:
-                    continue
-                raw_rep = _load_verified_run_report(
-                    raw_path,
-                    expected_tier=LOCKED_TIER,
-                    expected_eval_mode=mode,
-                    expected_seed=eff_seed,
-                    expected_beta=eff_beta,
-                    expected_manifest_sha256=eff_sha,
-                    expected_harness_version=eff_hv,
-                    expected_solver_name=cand_name,
-                    expected_target_ids=full_tier1_ids,
-                    expected_invariance_passed=expected_invariance_passed,
-                )
-                if (
-                    raw_rep is None
-                    or _report_invariance_parity(raw_rep) is None
-                    or _report_subset_mean_pr_auc(raw_rep) is None
-                ):
-                    continue
-                rmeta = raw_rep.solver_metadata
-                if (
-                    rmeta.track == "B"
-                    and rmeta.taxonomy_group == "classical"
-                    and not rmeta.uses_external_ml
-                    and not rmeta.uses_orthosteric_seed
-                ):
-                    return cand_name
-
-    raise FileNotFoundError(
-        f"Could not detect unseeded Track B Pure Classical #1 leader in {classical_runs_dir} or {summary_path}"
-    )
+    raise FileNotFoundError(f"Could not detect unseeded Track B Pure Classical #1 leader in {scan_dir}")
 
 
 def _invoke_solver_safely(
@@ -1833,6 +1838,9 @@ def run_full_evaluations(
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    n_null_graph_replicates: int = DEFAULT_N_NULL_GRAPH_REPLICATES,
+    n_null_seed_replicates: int = DEFAULT_N_NULL_SEED_REPLICATES,
+    save_connectivity_dir: Path | str | None = None,
     verify_invariance: bool = True,
     skip_existing: bool = False,
 ) -> list[dict[str, Any]]:
@@ -1848,6 +1856,9 @@ def run_full_evaluations(
             beta=beta,
             timeout_sec=timeout_sec,
             stall_timeout_sec=stall_timeout_sec,
+            n_null_graph_replicates=n_null_graph_replicates,
+            n_null_seed_replicates=n_null_seed_replicates,
+            save_connectivity_dir=save_connectivity_dir,
             verify_invariance=verify_invariance,
             skip_existing=skip_existing,
         )
@@ -1864,6 +1875,9 @@ def _run_full_evaluations_scoped(
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    n_null_graph_replicates: int = DEFAULT_N_NULL_GRAPH_REPLICATES,
+    n_null_seed_replicates: int = DEFAULT_N_NULL_SEED_REPLICATES,
+    save_connectivity_dir: Path | str | None = None,
     verify_invariance: bool = True,
     skip_existing: bool = False,
 ) -> list[dict[str, Any]]:
@@ -1898,8 +1912,6 @@ def _run_full_evaluations_scoped(
                     seed=seed,
                     beta=beta,
                     verify_invariance=verify_invariance,
-                    expected_tier=tier,
-                    expected_eval_mode=mode,
                     expected_target_ids=target_ids if is_subset else manifest_target_ids,
                     expected_manifest_sha256=manifest_sha,
                     expected_harness_version=HARNESS_VERSION,
@@ -1937,6 +1949,10 @@ def _run_full_evaluations_scoped(
 
         t0 = time.perf_counter()
         solver_obj, solver_sha = load_solver(spec, base_dir=REPO_ROOT)
+        solver_conn_dir: Path | None = None
+        if save_connectivity_dir is not None:
+            base_conn_dir = Path(save_connectivity_dir)
+            solver_conn_dir = (base_conn_dir / solver_name) if len(solver_names) > 1 else base_conn_dir
         rep = evaluate_solver(
             solver_obj,
             tier=tier,
@@ -1945,7 +1961,10 @@ def _run_full_evaluations_scoped(
             seed=seed,
             timeout_sec=timeout_sec,
             stall_timeout_sec=stall_timeout_sec,
+            n_null_graph_replicates=n_null_graph_replicates,
+            n_null_seed_replicates=n_null_seed_replicates,
             target_ids=target_ids,
+            save_connectivity_dir=solver_conn_dir,
             verify_invariance=verify_invariance,
             base_dir=REPO_ROOT,
             solver_spec=spec,
@@ -1993,6 +2012,9 @@ def run_kinase_evaluations(
     beta: float = DEFAULT_BETA,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
+    n_null_graph_replicates: int = DEFAULT_N_NULL_GRAPH_REPLICATES,
+    n_null_seed_replicates: int = DEFAULT_N_NULL_SEED_REPLICATES,
+    save_connectivity_dir: Path | str | None = None,
     verify_invariance: bool = True,
     skip_existing: bool = False,
 ) -> list[dict[str, Any]]:
@@ -2007,6 +2029,9 @@ def run_kinase_evaluations(
         beta=beta,
         timeout_sec=timeout_sec,
         stall_timeout_sec=stall_timeout_sec,
+        n_null_graph_replicates=n_null_graph_replicates,
+        n_null_seed_replicates=n_null_seed_replicates,
+        save_connectivity_dir=save_connectivity_dir,
         verify_invariance=verify_invariance,
         skip_existing=skip_existing,
     )
@@ -2905,6 +2930,9 @@ def _run_comparisons_stage_scoped(
         for pdir in requested_pdirs:
             probe_solvers = list(solvers_for_paradigm(pdir, include_sanity=False, include_ablations=False))
             for ext_name in extra_by_pdir.get(pdir, ()):
+                ext_b = _EXTERNAL_SOLVERS.get(ext_name)
+                if ext_b is not None and ext_b.metadata.taxonomy_group == "sanity_control":
+                    continue
                 if ext_name not in probe_solvers:
                     probe_solvers.append(ext_name)
             for sname in probe_solvers:
@@ -3021,13 +3049,6 @@ def _run_comparisons_stage_scoped(
             warn_tag="compare",
         )
         if rp is not None and rep is not None:
-            if _report_invariance_parity(rep) is None:
-                print(
-                    f"[WARN:compare] Skipping report with failed invariance_check for {sname} ({rp}).",
-                    file=sys.stderr,
-                )
-                resolved_cache[sname] = None
-                return None
             verified_reports[rp] = rep
             resolved_cache[sname] = rp
             return rp
@@ -3193,46 +3214,190 @@ def _run_comparisons_stage_scoped(
                 rp = _resolve(s)
                 if rp is not None:
                     solver_paths.append((s, rp))
-            cand_paths = [p for _, p in solver_paths]
-            if fpv_path is not None:
-                c_fpv = _compatible_candidates(fpv_path, cand_paths)
-                if c_fpv:
+
+            # Clean 4-way Track x Seed dispatch across traditional_ml, deep_learning, hybrid, quantum:
+            # 1) unseeded Track B/C, 2) seeded Track B/C, 3) seeded Track A (incl. canonical Track C),
+            # 4) unseeded Track A (incl. canonical Track C). Pure Track A never enters Track B families;
+            # seeded solvers never enter unseeded families; canonical Track C is symmetrically comparable
+            # to both Track A (track_C_vs_A_coarsened_canonical) and Track B (track_C_vs_B_hardware_constrained).
+            unseeded_tb_paths: list[Path] = []
+            seeded_tb_paths: list[Path] = []
+            seeded_ta_paths: list[Path] = []
+            unseeded_ta_paths: list[Path] = []
+            for _, rp in solver_paths:
+                cmeta = verified_reports[rp].solver_metadata
+                is_seeded = cmeta.uses_orthosteric_seed
+                is_tb = cmeta.track in ("B", "C")
+                is_ta = _is_track_a_canonical_compatible(cmeta)
+                if (not is_seeded) and is_tb:
+                    unseeded_tb_paths.append(rp)
+                if is_seeded and is_tb:
+                    seeded_tb_paths.append(rp)
+                if is_seeded and is_ta:
+                    seeded_ta_paths.append(rp)
+                if (not is_seeded) and is_ta:
+                    unseeded_ta_paths.append(rp)
+
+            def _select_best_classical_leader(
+                candidate_bases: set[str],
+                bucket_paths: list[Path],
+            ) -> tuple[str | None, Path | None, list[Path]]:
+                best_name: str | None = None
+                best_path: Path | None = None
+                best_cands: list[Path] = []
+                best_pr = -1.0
+                for base_s in sorted(candidate_bases):
+                    bp = _resolve(base_s)
+                    if bp is None:
+                        continue
+                    b_rep = verified_reports[bp]
+                    matched = _compatible_candidates(bp, bucket_paths)
+                    if not matched:
+                        continue
+                    b_pr = _report_subset_mean_pr_auc(b_rep, target_ids)
+                    if b_pr is not None and b_pr > best_pr:
+                        best_pr = b_pr
+                        best_name = base_s
+                        best_path = bp
+                        best_cands = matched
+                return best_name, best_path, best_cands
+
+            # Bucket 1: Unseeded Track B -> vs fpocket_volume, classical_leader, and p2rank (DL/hybrid/quantum)
+            if unseeded_tb_paths:
+                if fpv_path is not None:
+                    c_fpv = _compatible_candidates(fpv_path, unseeded_tb_paths)
+                    if c_fpv:
+                        rep = compare_runs(
+                            baseline_path=fpv_path,
+                            candidate_paths=c_fpv,
+                            target_ids=target_ids,
+                            holm_family_size=None,
+                            global_holm_family_size=m_global,
+                            out_json=cmp_out_dir / f"{pdir}_vs_fpocket_volume_full.json",
+                            seed=seed,
+                        )
+                        p_result["vs_fpocket_volume_full"] = rep.model_dump(mode="json")
+                if leader_path is not None:
+                    c_ldr = _compatible_candidates(leader_path, unseeded_tb_paths)
+                    if c_ldr:
+                        rep = compare_runs(
+                            baseline_path=leader_path,
+                            candidate_paths=c_ldr,
+                            target_ids=target_ids,
+                            holm_family_size=None,
+                            global_holm_family_size=m_global,
+                            out_json=cmp_out_dir / f"{pdir}_vs_{leader_name}_full.json",
+                            seed=seed,
+                        )
+                        p_result["vs_classical_leader_full"] = rep.model_dump(mode="json")
+                if pdir in ("deep_learning", "hybrid", "quantum") and p2rank_path is not None:
+                    c_p2 = _compatible_candidates(p2rank_path, unseeded_tb_paths)
+                    if c_p2:
+                        rep = compare_runs(
+                            baseline_path=p2rank_path,
+                            candidate_paths=c_p2,
+                            target_ids=target_ids,
+                            holm_family_size=None,
+                            global_holm_family_size=m_global,
+                            out_json=cmp_out_dir / f"{pdir}_vs_p2rank_full.json",
+                            seed=seed,
+                        )
+                        p_result["vs_p2rank_full"] = rep.model_dump(mode="json")
+
+            # Bucket 2: Seeded Track B -> vs best seeded Track B classical leader (e.g. sbsmma)
+            seeded_tb_leader_name: str | None = None
+            seeded_tb_leader_path: Path | None = None
+            if seeded_tb_paths:
+                seeded_tb_leader_name, seeded_tb_leader_path, c_stb = _select_best_classical_leader(
+                    _seeded_classical_track_b_solvers(),
+                    seeded_tb_paths,
+                )
+                if seeded_tb_leader_name is not None and seeded_tb_leader_path is not None and c_stb:
                     rep = compare_runs(
-                        baseline_path=fpv_path,
-                        candidate_paths=c_fpv,
+                        baseline_path=seeded_tb_leader_path,
+                        candidate_paths=c_stb,
                         target_ids=target_ids,
                         holm_family_size=None,
                         global_holm_family_size=m_global,
-                        out_json=cmp_out_dir / f"{pdir}_vs_fpocket_volume_full.json",
+                        out_json=cmp_out_dir / f"{pdir}_vs_{seeded_tb_leader_name}_seeded_track_b_full.json",
                         seed=seed,
                     )
-                    p_result["vs_fpocket_volume_full"] = rep.model_dump(mode="json")
-            if leader_path is not None:
-                c_ldr = _compatible_candidates(leader_path, cand_paths)
-                if c_ldr:
+                    p_result["vs_seeded_track_b_classical_leader_full"] = rep.model_dump(mode="json")
+                    p_result["seeded_track_b_classical_leader"] = seeded_tb_leader_name
+
+            # Bucket 3: Seeded Track A -> vs naive_proximity and best seeded Track A classical leader
+            prox_path: Path | None = None
+            seeded_ta_leader_name: str | None = None
+            seeded_ta_leader_path: Path | None = None
+            if seeded_ta_paths:
+                prox_path = _resolve("naive_proximity")
+                if prox_path is not None:
+                    c_prox = _compatible_candidates(prox_path, seeded_ta_paths)
+                    if c_prox:
+                        rep = compare_runs(
+                            baseline_path=prox_path,
+                            candidate_paths=c_prox,
+                            target_ids=target_ids,
+                            holm_family_size=None,
+                            global_holm_family_size=m_global,
+                            out_json=cmp_out_dir / f"{pdir}_vs_naive_proximity_full.json",
+                            seed=seed,
+                        )
+                        p_result["vs_naive_proximity_full"] = rep.model_dump(mode="json")
+
+                seeded_ta_leader_name, seeded_ta_leader_path, c_sta = _select_best_classical_leader(
+                    _seeded_classical_track_a_solvers(),
+                    seeded_ta_paths,
+                )
+                if seeded_ta_leader_name is not None and seeded_ta_leader_path is not None and c_sta:
                     rep = compare_runs(
-                        baseline_path=leader_path,
-                        candidate_paths=c_ldr,
+                        baseline_path=seeded_ta_leader_path,
+                        candidate_paths=c_sta,
                         target_ids=target_ids,
                         holm_family_size=None,
                         global_holm_family_size=m_global,
-                        out_json=cmp_out_dir / f"{pdir}_vs_{leader_name}_full.json",
+                        out_json=cmp_out_dir / f"{pdir}_vs_{seeded_ta_leader_name}_seeded_track_a_full.json",
                         seed=seed,
                     )
-                    p_result["vs_classical_leader_full"] = rep.model_dump(mode="json")
-            if pdir in ("deep_learning", "hybrid", "quantum") and p2rank_path is not None:
-                c_p2 = _compatible_candidates(p2rank_path, cand_paths)
-                if c_p2:
+                    p_result["vs_seeded_track_a_classical_leader_full"] = rep.model_dump(mode="json")
+                    p_result["seeded_track_a_classical_leader"] = seeded_ta_leader_name
+
+            # Bucket 4: Unseeded Track A -> vs random_noise and best unseeded Track A classical leader
+            rand_path: Path | None = None
+            ta_leader_name: str | None = None
+            ta_leader_path: Path | None = None
+            if unseeded_ta_paths:
+                rand_path = _resolve("random_noise")
+                if rand_path is not None:
+                    c_rand = _compatible_candidates(rand_path, unseeded_ta_paths)
+                    if c_rand:
+                        rep = compare_runs(
+                            baseline_path=rand_path,
+                            candidate_paths=c_rand,
+                            target_ids=target_ids,
+                            holm_family_size=None,
+                            global_holm_family_size=m_global,
+                            out_json=cmp_out_dir / f"{pdir}_vs_random_noise_full.json",
+                            seed=seed,
+                        )
+                        p_result["vs_random_noise_full"] = rep.model_dump(mode="json")
+
+                ta_leader_name, ta_leader_path, c_uta = _select_best_classical_leader(
+                    _unseeded_classical_track_a_solvers(),
+                    unseeded_ta_paths,
+                )
+                if ta_leader_name is not None and ta_leader_path is not None and c_uta:
                     rep = compare_runs(
-                        baseline_path=p2rank_path,
-                        candidate_paths=c_p2,
+                        baseline_path=ta_leader_path,
+                        candidate_paths=c_uta,
                         target_ids=target_ids,
                         holm_family_size=None,
                         global_holm_family_size=m_global,
-                        out_json=cmp_out_dir / f"{pdir}_vs_p2rank_full.json",
+                        out_json=cmp_out_dir / f"{pdir}_vs_{ta_leader_name}_track_a_full.json",
                         seed=seed,
                     )
-                    p_result["vs_p2rank_full"] = rep.model_dump(mode="json")
+                    p_result["vs_track_a_classical_leader_full"] = rep.model_dump(mode="json")
+                    p_result["track_a_classical_leader"] = ta_leader_name
 
             # Compute per-solver zero-leakage L2/L3 and Strict-L0 comparisons only when at least one
             # active solver in the paradigm uses external ML (pure zero-ML paradigms like quantum omit
@@ -3259,14 +3424,24 @@ def _run_comparisons_stage_scoped(
                         *,
                         cand_p: Path = cpath,
                         paradigm_key: str = pdir,
+                        s_meta: SolverMetadata = srep.solver_metadata,
+                        stb_base_p: Path | None = seeded_tb_leader_path,
+                        sta_base_p: Path | None = seeded_ta_leader_path,
+                        prox_base_p: Path | None = prox_path,
+                        rand_base_p: Path | None = rand_path,
+                        ta_base_p: Path | None = ta_leader_path,
                     ) -> dict[str, Any]:
                         row_cmp: dict[str, Any] = {"n_clean": len(tids)}
                         if len(tids) < 2:
                             return row_cmp
-                        if fpv_path is not None and _compatible_candidates(fpv_path, [cand_p]):
-                            row_cmp["vs_fpocket_volume"] = (
+                        is_seeded = s_meta.uses_orthosteric_seed
+                        is_tb = s_meta.track in ("B", "C")
+                        is_ta = _is_track_a_canonical_compatible(s_meta)
+
+                        def _pair_one(base_p: Path) -> dict[str, Any]:
+                            return (
                                 compare_runs(
-                                    baseline_path=fpv_path,
+                                    baseline_path=base_p,
                                     candidate_paths=[cand_p],
                                     target_ids=tids,
                                     holm_family_size=None,
@@ -3276,46 +3451,55 @@ def _run_comparisons_stage_scoped(
                                 .comparisons[0]
                                 .model_dump(mode="json")
                             )
-                        if leader_path is not None and _compatible_candidates(leader_path, [cand_p]):
-                            row_cmp["vs_classical_leader"] = (
-                                compare_runs(
-                                    baseline_path=leader_path,
-                                    candidate_paths=[cand_p],
-                                    target_ids=tids,
-                                    holm_family_size=None,
-                                    global_holm_family_size=None,
-                                    seed=seed,
-                                )
-                                .comparisons[0]
-                                .model_dump(mode="json")
-                            )
-                        if (
-                            paradigm_key in ("deep_learning", "hybrid", "quantum")
-                            and p2rank_path is not None
-                            and _compatible_candidates(p2rank_path, [cand_p])
-                        ):
-                            row_cmp["vs_p2rank"] = (
-                                compare_runs(
-                                    baseline_path=p2rank_path,
-                                    candidate_paths=[cand_p],
-                                    target_ids=tids,
-                                    holm_family_size=None,
-                                    global_holm_family_size=None,
-                                    seed=seed,
-                                )
-                                .comparisons[0]
-                                .model_dump(mode="json")
-                            )
+
+                        if not is_seeded:
+                            if is_tb:
+                                if fpv_path is not None and _compatible_candidates(fpv_path, [cand_p]):
+                                    row_cmp["vs_fpocket_volume"] = _pair_one(fpv_path)
+                                if leader_path is not None and _compatible_candidates(leader_path, [cand_p]):
+                                    row_cmp["vs_classical_leader"] = _pair_one(leader_path)
+                                if (
+                                    paradigm_key in ("deep_learning", "hybrid", "quantum")
+                                    and p2rank_path is not None
+                                    and _compatible_candidates(p2rank_path, [cand_p])
+                                ):
+                                    row_cmp["vs_p2rank"] = _pair_one(p2rank_path)
+                            if is_ta:
+                                if rand_base_p is not None and _compatible_candidates(rand_base_p, [cand_p]):
+                                    row_cmp["vs_random_noise"] = _pair_one(rand_base_p)
+                                if ta_base_p is not None and _compatible_candidates(ta_base_p, [cand_p]):
+                                    row_cmp["vs_track_a_classical_leader"] = _pair_one(ta_base_p)
+                        else:
+                            if is_ta and prox_base_p is not None and _compatible_candidates(prox_base_p, [cand_p]):
+                                row_cmp["vs_naive_proximity"] = _pair_one(prox_base_p)
+                            seeded_base_p = sta_base_p if (is_ta and not is_tb) else (stb_base_p or sta_base_p)
+                            if seeded_base_p is not None and _compatible_candidates(seeded_base_p, [cand_p]):
+                                row_cmp["vs_seeded_classical_leader"] = _pair_one(seeded_base_p)
                         return row_cmp
 
                     zl_rows.append({"solver_name": sname, "uses_external_ml": uses_ml, **_subset_cmp(l2_tids)})
                     s0_rows.append({"solver_name": sname, "uses_external_ml": uses_ml, **_subset_cmp(l0_tids)})
 
-                # Apply true step-down Holm across each baseline column of the paradigm zero-leakage tables
+                # Apply true step-down Holm per (column, baseline_name) family so seeded Track A
+                # and Track B solvers sharing ``vs_seeded_classical_leader`` are adjusted separately.
+                zl_cmp_cols = (
+                    "vs_fpocket_volume",
+                    "vs_classical_leader",
+                    "vs_p2rank",
+                    "vs_naive_proximity",
+                    "vs_seeded_classical_leader",
+                    "vs_random_noise",
+                    "vs_track_a_classical_leader",
+                )
                 for rows in (zl_rows, s0_rows):
-                    for col in ("vs_fpocket_volume", "vs_classical_leader", "vs_p2rank"):
-                        present_idx = [i for i, r in enumerate(rows) if isinstance(r.get(col), dict)]
-                        if present_idx:
+                    for col in zl_cmp_cols:
+                        by_base: dict[str, list[int]] = {}
+                        for i, r in enumerate(rows):
+                            pair_d = r.get(col)
+                            if isinstance(pair_d, dict):
+                                bname = str(pair_d.get("baseline_name") or "")
+                                by_base.setdefault(bname, []).append(i)
+                        for present_idx in by_base.values():
                             adjusted = _apply_stepdown_holm_to_pair_dicts(
                                 [rows[i][col] for i in present_idx],
                                 global_m=m_global,
@@ -3342,6 +3526,9 @@ def _run_comparisons_stage_scoped(
         best_tc_pr = -1.0
         cand_names = list(solvers_for_paradigm(pdir, include_sanity=False, include_ablations=False))
         for ext_name in extra_by_pdir.get(pdir, ()):
+            ext_b = _EXTERNAL_SOLVERS.get(ext_name)
+            if ext_b is not None and ext_b.metadata.taxonomy_group == "sanity_control":
+                continue
             if ext_name not in cand_names:
                 cand_names.append(ext_name)
         for sname in cand_names:
@@ -3350,7 +3537,11 @@ def _run_comparisons_stage_scoped(
                 continue
             rep = verified_reports[rp]
             meta = rep.solver_metadata
-            if meta.track not in ("A", "B", "C") or meta.uses_orthosteric_seed:
+            if (
+                meta.taxonomy_group == "sanity_control"
+                or meta.track not in ("A", "B", "C")
+                or meta.uses_orthosteric_seed
+            ):
                 continue
             pr = _report_subset_mean_pr_auc(rep, target_ids)
             if pr is not None and pr > best_pr:
@@ -3552,7 +3743,7 @@ def distill_compact_results(
     allow_dirty: bool = False,
     extra_solvers: list[str] | None = None,
 ) -> dict[str, int]:
-    """Distill Pydantic-validated Schema v4.0.0 ``<= 256 KB`` panel-separated result ledgers."""
+    """Distill Pydantic-validated Schema v4.0.0 ``<= 250 KiB (256,000 B)`` panel-separated result ledgers."""
     with _scoped_external_solvers(extra_solvers):
         return _distill_compact_results_scoped(
             paradigms,
@@ -4160,6 +4351,9 @@ def _distill_compact_results_scoped(
                 families_models: dict[str, DistilledComparisonReport] = {}
                 det_pair_models: list[DistilledComparisonEntry] | None = None
                 leak_ref: str | None = None
+                valid_seeded_ta_leader: str | None = None
+                valid_seeded_tb_leader: str | None = None
+                valid_ta_leader: str | None = None
                 write_comp_file = False
 
                 if pdir == "classical":
@@ -4224,18 +4418,42 @@ def _distill_compact_results_scoped(
                     pdir_active_set = set(
                         solvers_for_paradigm(pdir, include_sanity=False, include_ablations=False)
                     ) | set(ext_pdir_names)
-                    full_key_specs: tuple[tuple[str, str | None], ...] = (
+                    raw_seeded_ta_leader = _infer_family_baseline_name(
+                        p_comp, "vs_seeded_track_a_classical_leader_full", "seeded_track_a_classical_leader"
+                    )
+                    valid_seeded_ta_leader = _validate_seeded_track_a_classical_leader(raw_seeded_ta_leader)
+                    raw_seeded_tb_leader = _infer_family_baseline_name(
+                        p_comp, "vs_seeded_track_b_classical_leader_full", "seeded_track_b_classical_leader"
+                    )
+                    valid_seeded_tb_leader = _validate_seeded_track_b_classical_leader(raw_seeded_tb_leader)
+                    raw_ta_leader = _infer_family_baseline_name(
+                        p_comp, "vs_track_a_classical_leader_full", "track_a_classical_leader"
+                    )
+                    valid_ta_leader = _validate_track_a_classical_leader(raw_ta_leader)
+
+                    full_key_specs_list: list[tuple[str, str | None]] = [
                         ("vs_fpocket_volume_full", "fpocket_volume"),
                         ("vs_classical_leader_full", valid_p_leader),
-                        *((("vs_p2rank_full", "p2rank"),) if pdir in ("deep_learning", "hybrid", "quantum") else ()),
+                    ]
+                    if pdir in ("deep_learning", "hybrid", "quantum"):
+                        full_key_specs_list.append(("vs_p2rank_full", "p2rank"))
+                    full_key_specs_list.extend(
+                        [
+                            ("vs_seeded_track_b_classical_leader_full", valid_seeded_tb_leader),
+                            ("vs_naive_proximity_full", "naive_proximity"),
+                            ("vs_seeded_track_a_classical_leader_full", valid_seeded_ta_leader),
+                            ("vs_random_noise_full", "random_noise"),
+                            ("vs_track_a_classical_leader_full", valid_ta_leader),
+                        ]
                     )
+                    full_key_specs: tuple[tuple[str, str | None], ...] = tuple(full_key_specs_list)
                     had_full_keys = any(k in p_comp for k, _ in full_key_specs)
                     for key, exp_base in full_key_specs:
                         if key in p_comp:
                             if exp_base is None:
                                 print(
                                     f"[WARN:distill] Skipping comparison report '{pdir}.{key}': "
-                                    f"invalid classical_leader={p_leader!r}.",
+                                    f"invalid or unverified baseline for {key!r}.",
                                     file=sys.stderr,
                                 )
                                 continue
@@ -4258,6 +4476,10 @@ def _distill_compact_results_scoped(
                         paradigm_key: str = pdir,
                         allowed_solvers: set[str] = pdir_active_set,
                         leader_baseline: str | None = valid_p_leader,
+                        seeded_ta_baseline: str | None = valid_seeded_ta_leader,
+                        seeded_tb_baseline: str | None = valid_seeded_tb_leader,
+                        ta_baseline: str | None = valid_ta_leader,
+                        solver_reports_map: dict[str, EvaluationRunReport] = active_reports,
                     ) -> list[DistilledZeroLeakageRow]:
                         if rows is None:
                             return []
@@ -4270,11 +4492,15 @@ def _distill_compact_results_scoped(
                             return []
                         out_rows: list[DistilledZeroLeakageRow] = []
                         seen_zl_solvers: set[str] = set()
-                        col_baselines: dict[str, str | None] = {
-                            "vs_fpocket_volume": "fpocket_volume",
-                            "vs_classical_leader": leader_baseline,
-                            "vs_p2rank": "p2rank" if paradigm_key != "traditional_ml" else None,
-                        }
+                        zl_cols: tuple[str, ...] = (
+                            "vs_fpocket_volume",
+                            "vs_classical_leader",
+                            "vs_p2rank",
+                            "vs_naive_proximity",
+                            "vs_seeded_classical_leader",
+                            "vs_random_noise",
+                            "vs_track_a_classical_leader",
+                        )
                         for idx, r in enumerate(rows):
                             if not isinstance(r, dict) or not isinstance(r.get("solver_name"), str):
                                 print(
@@ -4315,9 +4541,7 @@ def _distill_compact_results_scoped(
                                 )
                                 continue
                             exp_n_paired: int | None = n_clean_int if n_clean_int >= 2 else None
-                            raw_vs = {
-                                col: r.get(col) for col in ("vs_fpocket_volume", "vs_classical_leader", "vs_p2rank")
-                            }
+                            raw_vs = {col: r.get(col) for col in zl_cols}
                             if n_clean_int < 2 and any(val is not None for val in raw_vs.values()):
                                 print(
                                     f"[WARN:distill] Skipping '{paradigm_key}.{zl_label}.{sname_zl}': "
@@ -4325,6 +4549,20 @@ def _distill_compact_results_scoped(
                                     file=sys.stderr,
                                 )
                                 continue
+                            s_rep_zl = solver_reports_map.get(sname_zl)
+                            is_pure_ta_zl = s_rep_zl is not None and s_rep_zl.solver_metadata.track == "A"
+                            seeded_exp_base = (
+                                seeded_ta_baseline if is_pure_ta_zl else (seeded_tb_baseline or seeded_ta_baseline)
+                            )
+                            col_baselines: dict[str, str | None] = {
+                                "vs_fpocket_volume": "fpocket_volume",
+                                "vs_classical_leader": leader_baseline,
+                                "vs_p2rank": "p2rank" if paradigm_key != "traditional_ml" else None,
+                                "vs_naive_proximity": "naive_proximity",
+                                "vs_seeded_classical_leader": seeded_exp_base,
+                                "vs_random_noise": "random_noise",
+                                "vs_track_a_classical_leader": ta_baseline,
+                            }
                             compacted_vs: dict[str, DistilledComparisonEntry | None] = {}
                             for col, val in raw_vs.items():
                                 exp_col_base = col_baselines[col]
@@ -4359,6 +4597,10 @@ def _distill_compact_results_scoped(
                                     vs_fpocket_volume=compacted_vs["vs_fpocket_volume"],
                                     vs_classical_leader=compacted_vs["vs_classical_leader"],
                                     vs_p2rank=compacted_vs["vs_p2rank"],
+                                    vs_naive_proximity=compacted_vs["vs_naive_proximity"],
+                                    vs_seeded_classical_leader=compacted_vs["vs_seeded_classical_leader"],
+                                    vs_random_noise=compacted_vs["vs_random_noise"],
+                                    vs_track_a_classical_leader=compacted_vs["vs_track_a_classical_leader"],
                                 )
                             )
                         return out_rows
@@ -4389,6 +4631,9 @@ def _distill_compact_results_scoped(
                                 n_targets=expected_n_t1,
                                 global_holm_family_size=m_global,
                                 classical_leader=valid_p_leader,
+                                seeded_track_a_classical_leader=valid_seeded_ta_leader,
+                                seeded_track_b_classical_leader=valid_seeded_tb_leader,
+                                track_a_classical_leader=valid_ta_leader,
                                 zero_leakage_l2_l3=zl_l2_models,
                                 zero_leakage_strict_l0=zl_l0_models,
                             )
@@ -4416,6 +4661,9 @@ def _distill_compact_results_scoped(
                         n_targets=expected_n_t1,
                         global_holm_family_size=m_global,
                         classical_leader=valid_p_leader,
+                        seeded_track_a_classical_leader=valid_seeded_ta_leader,
+                        seeded_track_b_classical_leader=valid_seeded_tb_leader,
+                        track_a_classical_leader=valid_ta_leader,
                         families=families_models,
                         detrending_ablation_pairs=det_pair_models,
                         zero_leakage_comparisons_ref=leak_ref,
@@ -4782,6 +5030,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_N_SPATIAL_PERMUTATIONS,
     )
     parser.add_argument(
+        "--n-null-graph-replicates",
+        type=int,
+        default=DEFAULT_N_NULL_GRAPH_REPLICATES,
+        help=("Number of null-graph replicates (N1/N2) forwarded to evalpipe.evaluate_solver (default: 25)."),
+    )
+    parser.add_argument(
+        "--n-null-seed-replicates",
+        type=int,
+        default=DEFAULT_N_NULL_SEED_REPLICATES,
+        help=("Number of null-seed replicates (N4) forwarded to evalpipe.evaluate_solver (default: 10)."),
+    )
+    parser.add_argument(
+        "--save-connectivity-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Optional directory for saving per-target connectivity_matrix .npz exports "
+            "during evaluation (default: None)."
+        ),
+    )
+    parser.add_argument(
         "--verify-invariance",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -4797,7 +5066,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--results-dir",
         type=Path,
         default=DEFAULT_RESULTS_DIR,
-        help="Directory for distilled <= 250 KB JSON ledgers (default: experiments/results).",
+        help="Directory for distilled <= 250 KiB (256,000 B) JSON ledgers (default: experiments/results).",
     )
     parser.add_argument(
         "--classical-leader",
@@ -4910,6 +5179,9 @@ def validate_cli_numeric_args(
     timeout_sec: float,
     stall_timeout_sec: float,
     n_spatial_permutations: int,
+    mode: str = "full",
+    n_null_graph_replicates: int = DEFAULT_N_NULL_GRAPH_REPLICATES,
+    n_null_seed_replicates: int = DEFAULT_N_NULL_SEED_REPLICATES,
 ) -> None:
     """Validate CLI numeric flags upfront (reject non-finite or out-of-range parameters)."""
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
@@ -4926,6 +5198,25 @@ def validate_cli_numeric_args(
         or n_spatial_permutations < 2
     ):
         raise ValueError(f"--n-spatial-permutations must be an integer >= 2 (got {n_spatial_permutations!r}).")
+    min_null_reps = 1 if mode == "full" else 0
+    if (
+        isinstance(n_null_graph_replicates, bool)
+        or not isinstance(n_null_graph_replicates, int)
+        or n_null_graph_replicates < min_null_reps
+    ):
+        raise ValueError(
+            f"--n-null-graph-replicates must be an integer >= {min_null_reps} "
+            f"for mode={mode!r} (got {n_null_graph_replicates!r})."
+        )
+    if (
+        isinstance(n_null_seed_replicates, bool)
+        or not isinstance(n_null_seed_replicates, int)
+        or n_null_seed_replicates < min_null_reps
+    ):
+        raise ValueError(
+            f"--n-null-seed-replicates must be an integer >= {min_null_reps} "
+            f"for mode={mode!r} (got {n_null_seed_replicates!r})."
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4951,6 +5242,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             timeout_sec=args.timeout_sec,
             stall_timeout_sec=args.stall_timeout_sec,
             n_spatial_permutations=args.n_spatial_permutations,
+            mode=args.mode,
+            n_null_graph_replicates=args.n_null_graph_replicates,
+            n_null_seed_replicates=args.n_null_seed_replicates,
         )
         stages = resolve_stages(args.stages)
         raw_stage_tokens = parse_token_list(args.stages) or ["all"]
@@ -5032,6 +5326,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     explicit_external_names = [s for s in solver_names if s in _EXTERNAL_SOLVERS]
+    save_conn_dir = args.save_connectivity_dir.resolve() if args.save_connectivity_dir is not None else None
 
     if "full" in stages:
         run_full_evaluations(
@@ -5044,6 +5339,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             beta=args.beta,
             timeout_sec=args.timeout_sec,
             stall_timeout_sec=args.stall_timeout_sec,
+            n_null_graph_replicates=args.n_null_graph_replicates,
+            n_null_seed_replicates=args.n_null_seed_replicates,
+            save_connectivity_dir=save_conn_dir,
             verify_invariance=args.verify_invariance,
             skip_existing=args.skip_existing,
         )
@@ -5056,6 +5354,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         else:
+            kinase_conn_dir = (
+                (save_conn_dir / AUX_KINASE_TIER) if (save_conn_dir is not None and "full" in stages) else save_conn_dir
+            )
             run_kinase_evaluations(
                 solver_names,
                 output_dir=output_dir,
@@ -5065,6 +5366,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 beta=args.beta,
                 timeout_sec=args.timeout_sec,
                 stall_timeout_sec=args.stall_timeout_sec,
+                n_null_graph_replicates=args.n_null_graph_replicates,
+                n_null_seed_replicates=args.n_null_seed_replicates,
+                save_connectivity_dir=kinase_conn_dir,
                 verify_invariance=args.verify_invariance,
                 skip_existing=args.skip_existing,
             )
@@ -5077,11 +5381,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         else:
-            spec_solvers = solver_names
-            if args.solvers is None and args.external_solver is None and not args.include_ablations:
-                spec_solvers = [s for s in spec_solvers if not is_ablation_solver(s)]
             run_specificity_stage(
-                spec_solvers,
+                solver_names,
                 output_dir=output_dir,
                 target_ids=target_ids if eval_tier == LOCKED_TIER else None,
                 neg_target_ids=neg_target_ids,
@@ -5104,12 +5405,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         else:
-            abl_solvers = solver_names
-            if args.solvers is None and args.external_solver is None and not args.include_ablations:
-                abl_solvers = [s for s in abl_solvers if not is_ablation_solver(s)]
             if run_r2:
                 run_r1_to_r2_ablations(
-                    abl_solvers,
+                    solver_names,
                     output_dir=output_dir,
                     target_ids=target_ids if eval_tier == LOCKED_TIER else None,
                     mode=args.mode,
@@ -5121,7 +5419,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 )
             if run_r3:
                 run_r1_to_r3_ablations(
-                    abl_solvers,
+                    solver_names,
                     output_dir=output_dir,
                     target_ids=target_ids if eval_tier == LOCKED_TIER else None,
                     mode=args.mode,

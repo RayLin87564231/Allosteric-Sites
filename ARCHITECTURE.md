@@ -1,6 +1,6 @@
 # System Architecture
 
-> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v1.0.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, pure quantum, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.6.0` / `Protocol v3.5`) governed by AST-enforced dependency isolation and 10-Factor Policy-as-Code automation.
+> **Design Objective:** Provide a domain-bounded, scientifically isolated, plug-and-play, and reproducible research software architecture for allosteric site discovery (`v1.0.0`). Every solver—classical physics, traditional ML, deep learning, hybrid, pure quantum, or collaborator submission—plugs into a single immutable evaluation harness (`evalpipe 0.6.1` / `Protocol v3.5`) governed by AST-enforced dependency isolation and 10-Factor Policy-as-Code automation.
 
 ---
 
@@ -10,7 +10,7 @@ The repository separates frozen evaluation infrastructure, validated core method
 
 ```text
 src/
-├── evalpipe/                 # Layer 1: Frozen 21-Module Evaluation Harness (evalpipe 0.6.0 / Protocol v3.5)
+├── evalpipe/                 # Layer 1: Frozen 21-Module Evaluation Harness (evalpipe 0.6.1 / Protocol v3.5)
 │   ├── _version.py           # Canonical single source for HARNESS_VERSION, PROTOCOL_VERSION, DATASET_VERSION, DISTILLED_SCHEMA_VERSION
 │   ├── _validation.py        # Strict real-float, non-bool, int64, constant-array, duplicate-JSON-key & target_ids validators
 │   ├── cli.py                # Typer CLI wrapper (10 subcommands; see submissions/README.md)
@@ -67,7 +67,7 @@ experiments/                  # Layer 4: Committed Research Progress Ledger (SSO
 ├── benchmarks/               # 5 strictly required living paradigm reports (classical_physics, traditional_ml, deep_learning, hybrid_methods, quantum)
 ├── results/                  # 29 Pydantic-validated schema v4.0.0 panel-separated JSONs (<= 250 KiB = 256,000 bytes each)
 ├── research/                 # Active Stage 2+ exploratory proposals, sweeps & quantum_solution_roadmap.md
-└── negative_results.md       # Permanent falsification & negative-results ledger (NR-000-NR-008)
+└── negative_results.md       # Permanent falsification & negative-results ledger (append-only NR-XXX)
 
 docs/                         # Evergreen Scientific & Engineering Documentation
 ├── background/               # Challenge scope & locked v1.3 benchmark target catalog
@@ -101,7 +101,7 @@ flowchart LR
 
 ---
 
-## 2. `evalpipe 0.6.0` (`Protocol v3.5`) Contract & Data Flow
+## 2. `evalpipe 0.6.1` (`Protocol v3.5`) Contract & Data Flow
 
 ```mermaid
 flowchart LR

@@ -102,11 +102,13 @@ def test_repo_fetch_structures_check_only_passes() -> None:
 
 def test_invalid_timeout_rejected_with_exit_code_2(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Non-finite, non-positive, or boolean --timeout values exit with code 2."""
     _write_synthetic_manifests(tmp_path)
     _populate_required_assets(tmp_path)
+    monkeypatch.setattr(fs, "REPO_ROOT", tmp_path)
 
     for bad_timeout in (-1.0, 0.0, float("nan"), float("inf"), float("-inf"), True):
         capsys.readouterr()
@@ -121,8 +123,10 @@ def test_invalid_timeout_rejected_with_exit_code_2(
         ["--check-only", "--timeout", "inf"],
         ["--check-only", "--timeout=-inf"],
     ):
+        capsys.readouterr()
         rc_cli = fs.main(bad_argv)
         assert rc_cli == 2, f"Expected CLI rc=2 for {bad_argv}, got {rc_cli}"
+        assert "--timeout" in capsys.readouterr().err
 
 
 def test_find_orphaned_structures_scopes_to_unreferenced_benchmark_cifs(tmp_path: Path) -> None:
@@ -232,3 +236,52 @@ def test_prune_removes_only_orphans_and_preserves_required_assets_and_manifests(
     capsys.readouterr()
     assert fs.run(prune=True, repo_root=tmp_path) == 0
     assert "0 orphaned .cif files removed" in capsys.readouterr().out
+
+
+def test_check_only_with_prune_requires_dry_run_and_cleans_tmp_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_synthetic_manifests(tmp_path)
+    _populate_required_assets(tmp_path)
+    orphan = tmp_path / "data" / "benchmarks" / "structures" / "pdb_00009old.cif"
+    orphan.write_bytes(b"X" * 512)
+
+    monkeypatch.setattr(fs, "REPO_ROOT", tmp_path)
+    assert fs.main(["--check-only", "--prune"]) == 2
+    assert "--check-only cannot be combined with --prune without --dry-run" in capsys.readouterr().err
+    assert orphan.is_file()
+
+    assert fs.main(["--check-only", "--prune", "--dry-run"]) == 0
+    assert "Prune dry-run: 1 orphaned .cif files" in capsys.readouterr().out
+    assert orphan.is_file()
+
+    # Verify _download_asset removes partial .tmp file on replace failure
+    class _FakeResp:
+        content = b"data_FAKE\n"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _FakeClient:
+        def get(self, url: str, follow_redirects: bool = True) -> _FakeResp:
+            return _FakeResp()
+
+    dest = tmp_path / "data" / "benchmarks" / "structures" / "fail.cif"
+    tmp_file = dest.with_suffix(dest.suffix + ".tmp")
+    orig_replace = Path.replace
+
+    def _boom_replace(self: Path, target: Path) -> Path:
+        if self == tmp_file:
+            raise OSError("disk full")
+        return orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _boom_replace)
+    with pytest.raises(OSError, match="disk full"):
+        fs._download_asset(
+            _FakeClient(),  # type: ignore[arg-type]
+            fs.StructureAsset(rel_path="fail.cif", url="https://example.invalid/fail.cif", is_gzipped=False),
+            dest,
+        )
+    assert not tmp_file.exists()

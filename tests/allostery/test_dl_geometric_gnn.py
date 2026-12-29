@@ -6,16 +6,15 @@ import ast
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from allostery._ml_runtime import (
-    measure_raw_vs_canonical_se3_drift,
     ml_env_python,
     ml_tool_path,
 )
-from allostery._shared import degrade_structure_to_r3
 from allostery.dl import (
     DEEP_LEARNING_SOLVER_REGISTRY,
     DEEP_LEARNING_SOLVERS,
@@ -36,7 +35,7 @@ from allostery.dl.geometric_gnn import (
     group_chains_for_vnegnn,
 )
 from allostery.interface import AllostericSolver
-from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.hygiene import CleanedStructure, GraphBundle, downgrade_structure_to_r3_synthetic
 from evalpipe.models import ResolutionTier
 
 
@@ -84,7 +83,15 @@ def test_geometric_gnn_solver_metadata_contract(
     assert len(meta.hyperparameters["checkpoint_sha256"]) >= 1
     if expected_name == "pocketminer":
         assert "implementation_note" in meta.hyperparameters
-        assert all("lf09" not in k for k in meta.hyperparameters)
+        assert {
+            "model_class",
+            "node_features",
+            "edge_features",
+            "hidden_dim",
+            "num_layers",
+            "missing_backbone_atom_handling",
+            "canonicalize_se3",
+        } <= set(meta.hyperparameters)
     if expected_name == "pesto":
         assert "checkpoint_selection_note" in meta.hyperparameters
     if expected_name == "unisite_3d":
@@ -356,6 +363,7 @@ def test_geometric_gnn_real_model_reference_se3_and_r3(
     prob_bounded: bool,
     extra_path: str,
     reference_structure_r1: tuple[CleanedStructure, GraphBundle, list[str]],
+    measure_raw_vs_canonical_se3_drift: Callable[..., dict[str, Any]],
 ) -> None:
     if not ml_env_python(env_name).exists() or not ml_tool_path(extra_path).exists():
         pytest.skip(f"ML environment {env_name} or {extra_path} not provisioned")
@@ -382,7 +390,7 @@ def test_geometric_gnn_real_model_reference_se3_and_r3(
     assert drift["canonical_passed"] is True
     assert drift["canonicalized_se3_drift"] <= 1e-6
 
-    struct_r3, graph_r3 = degrade_structure_to_r3(struct)
+    struct_r3, graph_r3 = downgrade_structure_to_r3_synthetic(struct)
     if r3_ok:
         r3_out = canon_solver.solve(struct_r3, graph_r3, [], seed=42)
         r3_arr = np.asarray(r3_out.residue_scores, dtype=np.float64)

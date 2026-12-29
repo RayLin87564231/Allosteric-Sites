@@ -12,8 +12,8 @@ body:
     id: solver_name
     attributes:
       label: Proposed Solver Name & Target Path
-      description: Use a permanent scientific name (e.g., `q_enaqt_thermo` under `submissions/q_enaqt_thermo/` or `src/allostery/quantum/`).
-      placeholder: "q_enaqt_thermo (submissions/q_enaqt_thermo/)"
+      description: Use a permanent scientific name (e.g., `coherent_damped_allostery` under `submissions/coherent_damped_allostery/` or `src/allostery/quantum/`).
+      placeholder: "coherent_damped_allostery (submissions/coherent_damped_allostery/)"
     validations:
       required: true
   - type: dropdown
@@ -35,7 +35,7 @@ body:
     id: hypothesis
     attributes:
       label: Scientific Hypothesis & Literature Grounding
-      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it targets an open gap on `tier1_dev` (`n = 27`) under `evalpipe 0.6.0` / `Protocol v3.5`.
+      description: State the biophysical mechanism, primary paper(s) (cite keys in `docs/references.bib` if present), and why it targets an open gap on `tier1_dev` (`n = 27`) under `evalpipe 0.6.1` / `Protocol v3.5`.
     validations:
       required: true
   - type: textarea

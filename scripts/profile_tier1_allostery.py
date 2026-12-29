@@ -72,7 +72,7 @@ TIER1_MANIFEST = ROOT / "data/benchmarks/tier1_dev.json"
 OUTPUT_JSON = ROOT / "data/structures/tier1_allostery_atlas.json"
 
 HTTP_TIMEOUT = 15.0
-USER_AGENT = "AllostericSites-Atlas/1.0 (https://github.com/allosteric-sites)"
+USER_AGENT = "AllostericSites-Atlas/1.0 (https://github.com/George930502/Allosteric-Sites)"
 
 
 def _safe_float(val: Any) -> float | None:
@@ -305,7 +305,9 @@ def _compute_kirchhoff_and_coupling(
         deg = np.sum(w_mat, axis=1)
         lap = np.diag(deg) - w_mat
         evals, evecs = np.linalg.eigh(lap)
-        inv_evals = np.where(evals > 1e-9, 1.0 / evals, 0.0)
+        inv_evals = np.zeros_like(evals, dtype=float)
+        pos_mask = evals > 1e-9
+        inv_evals[pos_mask] = 1.0 / evals[pos_mask]
         return (evecs * inv_evals) @ evecs.T
 
     lpinv_05 = _laplacian_pinv(gbundle_b05.weight_matrix)
@@ -355,8 +357,8 @@ def _compute_kirchhoff_and_coupling(
     for u, v, w_val in zip(eu, ev, ew):
         g.add_edge(int(u), int(v), cost=float(1.0 / max(w_val, 1e-12)))
 
-    sp_dist = np.full(n, np.nan, dtype=float)
     if ortho_arr.size > 0:
+        sp_dist = np.full(n, np.nan, dtype=float)
         lengths = nx.multi_source_dijkstra_path_length(g, [int(x) for x in ortho_arr], weight="cost")
         for node, dist in lengths.items():
             sp_dist[int(node)] = float(dist)
@@ -365,6 +367,8 @@ def _compute_kirchhoff_and_coupling(
             sp_dist = np.where(np.isfinite(sp_dist), sp_dist, float(np.max(finite_sp)))
         else:
             sp_dist = np.zeros(n, dtype=float)
+    else:
+        sp_dist = np.zeros(n, dtype=float)
 
     if ortho_arr.size > 0:
         min_ca_ortho = np.min(struct.ca_dmat[:, ortho_arr], axis=1)
@@ -631,8 +635,8 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
                     reactomes.append(xref.get("id"))
             ann["interpro_domains"] = ipros[:12]
             ann["reactome_pathway_count"] = len(set(reactomes))
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: UniProt fetch failed for {uniprot_id}: {exc}", file=sys.stderr)
 
     # 2. RCSB PDB entry metadata (plus polymer entity fallback when UniProt entry is inactive)
     try:
@@ -657,8 +661,8 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
                         ann["taxon_id"] = orgs[0].get("ncbi_taxonomy_id")
                 if not ann["protein_name"]:
                     ann["protein_name"] = (d.get("struct") or {}).get("title")
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: RCSB metadata fetch failed for {apo_pdb.upper()}: {exc}", file=sys.stderr)
 
     # 3. AlphaFold DB API (pLDDT + PAE summary)
     try:
@@ -684,8 +688,8 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
                         if isinstance(pdata, list) and pdata and "predicted_aligned_error" in pdata[0]:
                             pae_mat = np.asarray(pdata[0]["predicted_aligned_error"], dtype=float)
                             ann["alphafold_pae_mean"] = float(np.mean(pae_mat))
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: AlphaFold DB fetch failed for {uniprot_id}: {exc}", file=sys.stderr)
 
     # 4. STRING interaction partner count (high-confidence >= 700)
     try:
@@ -700,8 +704,8 @@ def _fetch_live_annotations(uniprot_id: str, apo_pdb: str, client: httpx.Client)
                 partners = r.json()
                 if isinstance(partners, list):
                     ann["string_partner_count"] = len(partners)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"Warning: STRING fetch failed for {uniprot_id}: {exc}", file=sys.stderr)
 
     return ann
 
@@ -1063,7 +1067,11 @@ def main(argv: list[str] | None = None) -> int:
                     rvals["alphafold_plddt"] = cached_r[rname]
 
         ann_summary = {k: v for k, v in ann.items() if k != "alphafold_plddt_by_seq"}
-        is_cryoem = "Cryo-EM" in (e.get("scope_note") or "")
+        method_upper = str(getattr(apo_struct, "method", "") or "").strip().upper()
+        if method_upper and method_upper != "UNKNOWN":
+            is_cryoem = "ELECTRON MICROSCOPY" in method_upper or "CRYO-EM" in method_upper
+        else:
+            is_cryoem = "cryo-em" in str(e.get("scope_note") or "").lower()
         target_records.append(
             {
                 "target_id": tid,
@@ -1198,6 +1206,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         chosen = cands[0]
+        n_chains = len(chosen["apo_chains"])
+        oligomer_label = "Monomeric" if n_chains == 1 else f"{n_chains}-chain oligomeric"
+        modality_label = "Cryo-EM" if chosen["is_cryoem"] else "X-ray"
         return {
             "target_id": chosen["target_id"],
             "stratum": chosen["stratum"],
@@ -1220,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
             "allosteric_residues_distal": chosen["allosteric_residues_distal"],
             "control2a_representative_decoy_patch": chosen["control2a_meta"]["representative_decoy_patch_residues"],
             "selection_rationale": (
-                f"Monomeric Tier {chosen['resolution_tier']} X-ray exemplar ({chosen['apo_resolution_A']} A, "
+                f"{oligomer_label} Tier {chosen['resolution_tier']} {modality_label} exemplar ({chosen['apo_resolution_A']} A, "
                 f"N={chosen['n_residues_apo']} aa, Control 2A tolerance={chosen['control2a_meta']['tolerance_level_used']}, "
                 f"pocket RMSD={chosen['manifest_pocket_rmsd_A']} A)."
             ),

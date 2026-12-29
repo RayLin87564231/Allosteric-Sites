@@ -1,10 +1,10 @@
-"""Shared ML/DL runtime helpers, provenance catalog loader, and SE(3) drift checks.
+"""Shared ML/DL runtime helpers, provenance catalog loader, and sequence extraction.
 
 Centralizes isolated environment/subprocess helpers, audited ``tier1_dev`` zero-leakage
 target tables and verified checkpoint SHA-256 provenance (loaded from the packaged
-``allostery/data/solver_provenance_catalog.json`` catalog), canonical sequence extraction,
-and SE(3) drift utilities so ``allostery.ml``, ``allostery.dl``, and ``allostery.hybrid``
-remain clean sibling domains without cross-importing one another or ``allostery.classical``.
+``allostery/data/solver_provenance_catalog.json`` catalog), and canonical sequence
+extraction so ``allostery.ml``, ``allostery.dl``, and ``allostery.hybrid`` remain clean
+sibling domains without cross-importing one another or ``allostery.classical``.
 
 Every external binary, conda/venv Python interpreter, and model checkpoint under
 ``.tools/`` is resolved lazily so this module and all learned/hybrid solvers import
@@ -16,22 +16,17 @@ from __future__ import annotations
 import functools
 import importlib.resources
 import json
-import math
 import os
 import subprocess
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from allostery._shared import (
-    apply_se3_permutation,
     resolve_solver_timeout_sec,
     tools_root,
 )
-from allostery.interface import SolverOutput
 from evalpipe.hygiene import CleanedStructure
 
 # Shared ESM-2 sliding-window embedding helper snippet for UniSite-1D and UniSite-3D workers.
@@ -195,12 +190,6 @@ def get_leakage_clean_targets(solver_name: str) -> list[str] | None:
     return list(targets) if targets is not None else None
 
 
-def get_strict_l0_clean_targets(solver_name: str) -> list[str] | None:
-    """Return a copy of the audited ``tier1_dev`` Strict-L0 (L1-homolog-clean) target list."""
-    targets = TIER1_STRICT_L0_CLEAN_TARGETS.get(solver_name)
-    return list(targets) if targets is not None else None
-
-
 def load_ml_manifest(manifest_path: str | Path | None = None) -> dict[str, Any]:
     """Load ``.tools/ml_versions_manifest.json`` with a graceful empty fallback for offline CI."""
     path = Path(manifest_path) if manifest_path is not None else tools_root() / "ml_versions_manifest.json"
@@ -342,53 +331,6 @@ def run_python_worker(
         return json.loads(out_path.read_text(encoding="utf-8"))
 
 
-def _extract_aligned_scores(
-    structure: CleanedStructure,
-    result: SolverOutput | Sequence[float] | np.ndarray,
-) -> np.ndarray:
-    """Normalize a callable's return value (``SolverOutput`` or array) to ``float64`` scores."""
-    if isinstance(result, SolverOutput):
-        expected_keys = [r.key for r in structure.residues]
-        if result.residue_keys == expected_keys:
-            return np.asarray(result.residue_scores, dtype=np.float64)
-        key_to_idx = {k: i for i, k in enumerate(result.residue_keys)}
-        return np.asarray(
-            [result.residue_scores[key_to_idx[k]] for k in expected_keys],
-            dtype=np.float64,
-        )
-    return np.asarray(result, dtype=np.float64).ravel()
-
-
-def measure_raw_vs_canonical_se3_drift(
-    raw_fn: Callable[[CleanedStructure], SolverOutput | Sequence[float] | np.ndarray],
-    canonical_fn: Callable[[CleanedStructure], SolverOutput | Sequence[float] | np.ndarray],
-    structure: CleanedStructure,
-    *,
-    seed: int = 42,
-) -> dict[str, Any]:
-    """Measure both raw native and canonicalized SE(3)+permutation max score drift for Day-1 fidelity."""
-    xform_struct, _perm, inv_perm = apply_se3_permutation(structure, seed=seed)
-
-    raw_orig = _extract_aligned_scores(structure, raw_fn(structure))
-    raw_xform = _extract_aligned_scores(xform_struct, raw_fn(xform_struct))[inv_perm]
-    raw_drift = float(np.max(np.abs(raw_xform - raw_orig))) if raw_orig.size > 0 else 0.0
-
-    canon_orig = _extract_aligned_scores(structure, canonical_fn(structure))
-    canon_xform = _extract_aligned_scores(xform_struct, canonical_fn(xform_struct))[inv_perm]
-    canon_drift = float(np.max(np.abs(canon_xform - canon_orig))) if canon_orig.size > 0 else 0.0
-
-    orig_diff = float(np.max(np.abs(canon_orig - raw_orig))) if raw_orig.size > 0 else 0.0
-    return {
-        "pdb_id": structure.pdb_id,
-        "seed": int(seed),
-        "raw_native_se3_drift": raw_drift,
-        "canonicalized_se3_drift": canon_drift,
-        "raw_passed": bool(math.isfinite(raw_drift) and raw_drift <= 1e-6),
-        "canonical_passed": bool(math.isfinite(canon_drift) and canon_drift <= 1e-6),
-        "raw_vs_canonical_orig_diff": orig_diff,
-    }
-
-
 __all__ = [
     "THREE_TO_ONE",
     "TIER1_LEAKAGE_CLEAN_TARGETS",
@@ -398,12 +340,10 @@ __all__ = [
     "extract_canonical_chain_sequences",
     "get_leakage_clean_targets",
     "get_model_checkpoint_sha256",
-    "get_strict_l0_clean_targets",
     "get_tier1_leakage_clean_targets",
     "get_tier1_strict_l0_clean_targets",
     "get_verified_checkpoint_sha256",
     "load_ml_manifest",
-    "measure_raw_vs_canonical_se3_drift",
     "ml_cache_env",
     "ml_env_python",
     "ml_tool_path",

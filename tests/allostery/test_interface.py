@@ -58,7 +58,7 @@ def test_solver_metadata_valid_and_defaults() -> None:
             "n_qubits": 8,
             "n_1q_gates": 500,
             "n_2q_gates": 2500,
-            "depth_2q": 400,
+            "depth_2q": 625,
             "gate_basis": "rz_sx_cx",
             "data_loading_2q_gates": 400,
             "evolution_2q_gates": 2100,
@@ -88,7 +88,24 @@ def test_solver_metadata_valid_and_defaults() -> None:
         quadratic_matrix=[[0.0, 1.0], [1.0, 0.0]],
     )
     assert art.unit_keys == ["A:1", "A:2"]
-    assert QuantumPreMeasurementAuditable is not None
+
+    class _AuditableQuantumSolver:
+        def build_premeasurement_artifact(
+            self,
+            structure: Any,
+            graph: Any,
+            orthosteric_keys: Sequence[str],
+            *,
+            seed: int = 42,
+        ) -> PreMeasurementArtifact:
+            del structure, graph, orthosteric_keys, seed
+            return art
+
+    class _NonAuditableSolver:
+        pass
+
+    assert isinstance(_AuditableQuantumSolver(), QuantumPreMeasurementAuditable)
+    assert not isinstance(_NonAuditableSolver(), QuantumPreMeasurementAuditable)
 
 
 def test_solver_metadata_rejects_invalid_paradigm_or_track() -> None:
