@@ -21,7 +21,7 @@ keywords:
   - scientific benchmark
 abstract: >-
   Allosteric Sites is a scientific-neutral benchmark, blind evaluation harness
-  (evalpipe 0.6.0 / Protocol v3.5), and modular biophysical research framework
+  (evalpipe 0.6.1 / Protocol v3.5), and modular biophysical research framework
   for allosteric site discovery. It provides the SHA-256 locked,
   homology-partitioned v1.3 89-target 5-manifest benchmark suite (27 tier1_dev,
   26 tier2_holdout, 7 tier3_challenge, 11 resolution- and size-matched

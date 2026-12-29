@@ -23,9 +23,6 @@ from evalpipe._validation import (
     reject_bool_int_before as _reject_bool_int_before,
 )
 from evalpipe._validation import (
-    reject_duplicate_json_keys as _reject_duplicate_json_keys,
-)
-from evalpipe._validation import (
     validate_finite_float_after as _validate_finite_float_after,
 )
 from evalpipe._version import DATASET_VERSION, HARNESS_VERSION
@@ -369,7 +366,5 @@ __all__ = [
     "ResolutionTier",
     "TierManifest",
     "_StrictJsonModel",
-    "_loads_json_no_duplicate_keys",
-    "_reject_duplicate_json_keys",
     "format_residue_key",
 ]

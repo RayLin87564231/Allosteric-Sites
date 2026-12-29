@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+import evalpipe.invariance as inv_mod
 from evalpipe.contract import (
     PreMeasurementArtifact,
     SolverMetadata,
@@ -21,6 +22,7 @@ from evalpipe.contract import (
 )
 from evalpipe.hygiene import CleanedStructure, GraphBundle, load_and_clean_structure
 from evalpipe.invariance import (
+    _block_partitions_bijective,
     _safe_spearman,
     align_block_assignments,
     align_solver_output,
@@ -156,7 +158,16 @@ def test_se3_invariance_check_strips_cif_path_and_enforces_timeout(
 
     orig_sc = np.asarray([float(np.sum(graph.weight_matrix[i])) for i in range(24)], dtype=np.float64)
     chk_ok = run_se3_permutation_invariance_check(
-        _InspectPathSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1, timeout_sec=10.0
+        _InspectPathSolver(),
+        struct,
+        graph,
+        entry,
+        orig_sc,
+        orig_cmat=None,
+        orig_block_assignments=None,
+        seed=42,
+        n_rotations=1,
+        timeout_sec=10.0,
     )
     assert chk_ok["passed"] is True
     assert seen_paths == ["<in-memory-transformed>"]
@@ -225,13 +236,11 @@ def test_two_stage_hardware_invariance_gate_passes_honest_qpu_and_catches_cheats
             self, st: CleanedStructure, gr: GraphBundle, ortho: Sequence[str], *, seed: int = 42
         ) -> PreMeasurementArtifact:
             _ = (gr, ortho, seed)
-            blocks = self._block_ids(st)
             h_mat = np.zeros((6, 6), dtype=np.float64)
             for b in range(6):
                 h_mat[b, (b + 1) % 6] = h_mat[(b + 1) % 6, b] = -0.5 - 0.05 * b
             if self._bias and st.cif_path == "<in-memory-transformed>":
                 h_mat[0, 1] = h_mat[1, 0] = -2.5
-            _ = blocks
             return PreMeasurementArtifact(
                 artifact_kind="hamiltonian_matrix",
                 unit_keys=[f"B{b}" for b in range(6)],
@@ -1323,4 +1332,711 @@ def test_se3_invariance_extreme_overflow_fails_closed_without_warnings(
         )
         assert chk_cm["passed"] is False
         assert "Non-finite connectivity_matrix drift" in str(chk_cm["error"])
+    assert not caught
+
+
+def test_stage2_cmat_block_dedup_satterthwaite_and_intrablock_tie_check() -> None:
+    """Block-lifted cmat checks intra-block-pair exactness, deduplicates to P=K*(K-1)/2 pairs, and uses Satterthwaite F-quantile."""
+    rng = np.random.default_rng(2026)
+    k_blocks = 4
+    block_ids = np.repeat(np.arange(k_blocks, dtype=np.int64), 10)
+    p_scores = np.array([0.45, 0.30, 0.17, 0.08], dtype=np.float64)
+    shots = 4096
+
+    orig_sc = [(rng.multinomial(shots, p_scores) / float(shots))[block_ids] for _ in range(3)]
+    xf_sc = [(rng.multinomial(shots, p_scores) / float(shots))[block_ids] for _ in range(2)]
+
+    # Build K=4 lifted connectivity matrices with unequal pair weights (P=6 unique symmetric pairs)
+    triu = np.triu_indices(k_blocks, k=1)
+    p_pairs = np.array([0.42, 0.24, 0.16, 0.10, 0.05, 0.03], dtype=np.float64)
+
+    def _lift_cmat(probs: np.ndarray, *, break_tie: bool = False) -> np.ndarray:
+        cnt = rng.multinomial(shots, probs) / float(shots)
+        mat_k = np.zeros((k_blocks, k_blocks), dtype=np.float64)
+        mat_k[triu] = cnt
+        mat_k = mat_k + mat_k.T
+        cmat = mat_k[np.ix_(block_ids, block_ids)]
+        np.fill_diagonal(cmat, 0.0)
+        if break_tie:
+            cmat[0, 10] += 0.05
+            cmat[10, 0] += 0.05
+        return cmat
+
+    o_cmats = [_lift_cmat(p_pairs) for _ in range(3)]
+    x_cmats = [_lift_cmat(p_pairs) for _ in range(2)]
+    res_ok = verify_stage2_hardware_invariance(
+        orig_sc,
+        xf_sc,
+        shots=shots,
+        block_ids=block_ids,
+        orig_cmats=o_cmats,
+        xform_cmats=x_cmats,
+    )
+    assert res_ok["passed"] is True
+    assert res_ok["block_ids_missing_warning"] is False
+    c_s2 = res_ok["cmat_stage2"]
+    assert c_s2["passed"] is True
+    assert c_s2["cmat_n_unique_pairs"] == 6
+    assert 1.0 <= c_s2["cmat_df1_eff"] <= 6.0
+    assert 2.0 <= c_s2["cmat_df2_eff"] <= 12.0
+    # Satterthwaite multiplier for P=6, R=3, Q=2 exceeds legacy hardcoded 2.2
+    assert c_s2["cmat_f_mult"] > 2.2
+    json.dumps(res_ok, allow_nan=False)
+
+    # Breaking intra-block-pair lifting exactness on a single residue pair fails closed immediately
+    x_broken_tie = [_lift_cmat(p_pairs, break_tie=True), _lift_cmat(p_pairs)]
+    res_tie = verify_stage2_hardware_invariance(
+        orig_sc,
+        xf_sc,
+        shots=shots,
+        block_ids=block_ids,
+        orig_cmats=o_cmats,
+        xform_cmats=x_broken_tie,
+    )
+    assert res_tie["passed"] is False
+    assert res_tie["cmat_stage2"]["passed"] is False
+    assert res_tie["cmat_stage2"]["reason"] == "cmat_intra_block_tie_broken"
+    json.dumps(res_tie, allow_nan=False)
+
+    # Swapping two well-separated block pairs in transformed cmat still fails closed
+    p_swapped = p_pairs.copy()
+    p_swapped[0], p_swapped[-1] = p_swapped[-1], p_swapped[0]
+    x_swapped = [_lift_cmat(p_swapped) for _ in range(2)]
+    res_swap = verify_stage2_hardware_invariance(
+        orig_sc,
+        xf_sc,
+        shots=shots,
+        block_ids=block_ids,
+        orig_cmats=o_cmats,
+        xform_cmats=x_swapped,
+    )
+    assert res_swap["passed"] is False
+    assert res_swap["cmat_stage2"]["passed"] is False
+    json.dumps(res_swap, allow_nan=False)
+
+
+def test_stage2_two_unit_simplex_rank1_df_and_missing_block_ids_warning() -> None:
+    """Two-unit sum-constrained simplex collapses to rank-1 df (df1=1, df2=R-1, df_t=R-1) and omitted block_ids emits warning."""
+    # Exact K=2 probability simplex (p1 + p2 = 1) with R=3 repeats and Q=2 transforms
+    block_ids_2 = np.array([0] * 15 + [1] * 15, dtype=np.int64)
+    p2 = np.array([0.70, 0.30], dtype=np.float64)
+    shots = 10000
+    rng = np.random.default_rng(101)
+    orig_2 = [(rng.multinomial(shots, p2) / float(shots))[block_ids_2] for _ in range(3)]
+    xf_2 = [(rng.multinomial(shots, p2) / float(shots))[block_ids_2] for _ in range(2)]
+
+    res_k2 = verify_stage2_hardware_invariance(orig_2, xf_2, shots=shots, block_ids=block_ids_2)
+    assert res_k2["passed"] is True
+    assert res_k2["M_units"] == 2
+    assert res_k2["block_ids_missing_warning"] is False
+    # Exact rank-1 critical values for R=3, Q=2, alpha_f=alpha_t=0.002:
+    # F_{1, 2; 0.999} = 998.5, t_{2; 1 - 0.002/8} = 44.71
+    assert res_k2["f_crit"] > 900.0
+    assert res_k2["t_crit"] > 40.0
+    json.dumps(res_k2, allow_nan=False)
+
+    # Swapping the K=2 simplex probabilities still fails closed cleanly
+    p2_swap = np.array([0.30, 0.70], dtype=np.float64)
+    xf_2_swap = [(rng.multinomial(shots, p2_swap) / float(shots))[block_ids_2] for _ in range(2)]
+    res_k2_swap = verify_stage2_hardware_invariance(orig_2, xf_2_swap, shots=shots, block_ids=block_ids_2)
+    assert res_k2_swap["passed"] is False
+
+    # Omitting block_ids on a coarsened block-lifted score vector triggers non-breaking diagnostic warning
+    b_ids_4 = np.repeat(np.arange(4, dtype=np.int64), 10)
+    p4 = np.array([0.45, 0.30, 0.17, 0.08], dtype=np.float64)
+    orig_4 = [(rng.multinomial(shots, p4) / float(shots))[b_ids_4] for _ in range(3)]
+    xf_4 = [(rng.multinomial(shots, p4) / float(shots))[b_ids_4] for _ in range(2)]
+    res_missing = verify_stage2_hardware_invariance(orig_4, xf_4, shots=shots, block_ids=None)
+    assert res_missing["block_ids_missing_warning"] is True
+    json.dumps(res_missing, allow_nan=False)
+
+    # Continuous uncoarsened per-residue scores with block_ids=None do NOT set the warning
+    base_cont = np.linspace(0.05, 0.95, 20)
+    orig_cont = [base_cont + rng.normal(0.0, 0.002, size=20) for _ in range(3)]
+    xf_cont = [base_cont + rng.normal(0.0, 0.002, size=20) for _ in range(2)]
+    res_cont = verify_stage2_hardware_invariance(orig_cont, xf_cont, shots=shots, block_ids=None)
+    assert res_cont["passed"] is True
+    assert res_cont["block_ids_missing_warning"] is False
+
+
+def test_stage2_noise_band_spearman_homo_oligomer_ties_and_adversarial_swaps() -> None:
+    """Noise-band Spearman tolerates symmetric homo-oligomer tie flips while failing closed on real non-tied swaps."""
+    # Homotetramer K=8 (4 symmetry-equivalent high blocks around 0.20, 4 low blocks around 0.05)
+    # where same-frame repeats share the same random intra-group ordering by chance while the
+    # transformed frame flips intra-group orderings within the empirical repeat noise floor.
+    block_ids_8 = np.repeat(np.arange(8, dtype=np.int64), 6)
+    orig_b = [
+        np.array([0.204, 0.202, 0.199, 0.196, 0.053, 0.051, 0.049, 0.047]),
+        np.array([0.201, 0.200, 0.198, 0.197, 0.052, 0.051, 0.049, 0.048]),
+        np.array([0.199, 0.198, 0.201, 0.202, 0.048, 0.049, 0.051, 0.052]),
+    ]
+    # Reversed ordering INSIDE each tied symmetry group within repeat noise (raw Spearman drops
+    # below min_rep_rho - 0.05, whereas noise-band Spearman treats tied groups consistently).
+    xf_tie_flip_b = [
+        np.array([0.197, 0.199, 0.201, 0.203, 0.048, 0.049, 0.051, 0.052]),
+        np.array([0.198, 0.199, 0.202, 0.201, 0.048, 0.050, 0.050, 0.052]),
+    ]
+    res_tie_flip = verify_stage2_hardware_invariance(
+        [b[block_ids_8] for b in orig_b],
+        [b[block_ids_8] for b in xf_tie_flip_b],
+        shots=4096,
+        block_ids=block_ids_8,
+    )
+    assert res_tie_flip["passed"] is True
+    assert res_tie_flip["min_xf_rho"] >= res_tie_flip["min_rep_rho"] - 0.05
+    json.dumps(res_tie_flip, allow_nan=False)
+
+    # Swapping one high block with one low block (real non-tied inversion) MUST fail closed
+    xf_real_swap_b = [
+        np.array([0.050, 0.201, 0.199, 0.198, 0.200, 0.051, 0.049, 0.048]),
+        np.array([0.201, 0.200, 0.199, 0.200, 0.051, 0.050, 0.049, 0.050]),
+    ]
+    res_real_swap = verify_stage2_hardware_invariance(
+        [b[block_ids_8] for b in orig_b],
+        [b[block_ids_8] for b in xf_real_swap_b],
+        shots=4096,
+        block_ids=block_ids_8,
+    )
+    assert res_real_swap["passed"] is False
+    assert res_real_swap["min_xf_rho"] < res_real_swap["min_rep_rho"] - 0.05
+    json.dumps(res_real_swap, allow_nan=False)
+
+    # Homodimer K=4 with tied pairs passes finite-shot repeats and rejects cross-group bias
+    rng = np.random.default_rng(55)
+    block_ids_4 = np.repeat(np.arange(4, dtype=np.int64), 8)
+    p_dimer = np.array([0.35, 0.35, 0.15, 0.15], dtype=np.float64)
+    orig_d = [(rng.multinomial(4096, p_dimer) / 4096.0)[block_ids_4] for _ in range(3)]
+    xf_d = [(rng.multinomial(4096, p_dimer) / 4096.0)[block_ids_4] for _ in range(2)]
+    res_dimer = verify_stage2_hardware_invariance(orig_d, xf_d, shots=4096, block_ids=block_ids_4)
+    assert res_dimer["passed"] is True
+
+    xf_d_bias = [xf_d[0].copy(), xf_d[1].copy()]
+    xf_d_bias[0][block_ids_4 == 0] -= 0.15
+    xf_d_bias[0][block_ids_4 == 2] += 0.15
+    res_dimer_bias = verify_stage2_hardware_invariance(orig_d, xf_d_bias, shots=4096, block_ids=block_ids_4)
+    assert res_dimer_bias["passed"] is False
+
+
+def test_stage2_cmat_symmetry_and_intrablock_offdiag_unit_guards() -> None:
+    """Stage-2 cmat fails closed on antisymmetric corruption, all-asymmetric matrices, and localized intra-block off-diagonal bias."""
+    rng = np.random.default_rng(31415)
+    k_blocks = 8
+    block_ids = np.repeat(np.arange(k_blocks, dtype=np.int64), 6)
+    p_scores = np.linspace(0.22, 0.03, k_blocks)
+    p_scores = p_scores / np.sum(p_scores)
+    shots = 4096
+
+    orig_sc = [(rng.multinomial(shots, p_scores) / float(shots))[block_ids] for _ in range(3)]
+    xf_sc = [(rng.multinomial(shots, p_scores) / float(shots))[block_ids] for _ in range(2)]
+
+    triu = np.triu_indices(k_blocks, k=1)
+    base_k = rng.uniform(0.1, 1.0, size=(k_blocks, k_blocks))
+    base_k = 0.5 * (base_k + base_k.T)
+    p_inter = base_k[triu] / np.sum(base_k[triu])
+
+    def _sample_lifted(
+        *,
+        active_intra: bool = False,
+        all_asym: bool = False,
+        xf_asym_pair: bool = False,
+        intra_bias: bool = False,
+    ) -> np.ndarray:
+        if active_intra:
+            p_all = np.concatenate([p_inter * 0.7, np.full(k_blocks, 0.3 / k_blocks)])
+            cnt = rng.multinomial(shots * k_blocks, p_all) / float(shots * k_blocks)
+            mat_k = np.zeros((k_blocks, k_blocks), dtype=np.float64)
+            mat_k[triu] = cnt[: triu[0].size]
+            mat_k = mat_k + mat_k.T
+            np.fill_diagonal(mat_k, cnt[triu[0].size :])
+        else:
+            cnt = rng.multinomial(shots * k_blocks, p_inter) / float(shots * k_blocks)
+            mat_k = np.zeros((k_blocks, k_blocks), dtype=np.float64)
+            mat_k[triu] = cnt
+            mat_k = mat_k + mat_k.T
+        if all_asym:
+            mat_k = np.triu(mat_k, k=1) * 2.0 + np.diag(np.diag(mat_k))
+        if xf_asym_pair:
+            v01 = float(mat_k[0, 1])
+            mat_k[0, 1] = 1.25 * v01
+            mat_k[1, 0] = 0.75 * v01
+        if intra_bias:
+            mat_k[0, 0] += 0.5 * float(np.max(mat_k))
+        cmat = mat_k[np.ix_(block_ids, block_ids)]
+        np.fill_diagonal(cmat, 0.0)
+        return cmat
+
+    # 1. Xform-only antisymmetric corruption on a single block pair fails closed with cmat_symmetry_broken
+    o_sym = [_sample_lifted() for _ in range(3)]
+    x_asym_pair = [_sample_lifted(xf_asym_pair=True), _sample_lifted()]
+    res_asym_pair = verify_stage2_hardware_invariance(
+        orig_sc, xf_sc, shots=shots, block_ids=block_ids, orig_cmats=o_sym, xform_cmats=x_asym_pair
+    )
+    assert res_asym_pair["passed"] is False
+    assert res_asym_pair["cmat_stage2"]["passed"] is False
+    assert res_asym_pair["cmat_stage2"]["reason"] == "cmat_symmetry_broken"
+    json.dumps(res_asym_pair, allow_nan=False)
+
+    # 2. All-asymmetric connectivity matrices across both orig and xform fail closed on eta_sym > 0.05
+    o_all_asym = [_sample_lifted(all_asym=True) for _ in range(3)]
+    x_all_asym = [_sample_lifted(all_asym=True) for _ in range(2)]
+    res_all_asym = verify_stage2_hardware_invariance(
+        orig_sc, xf_sc, shots=shots, block_ids=block_ids, orig_cmats=o_all_asym, xform_cmats=x_all_asym
+    )
+    assert res_all_asym["passed"] is False
+    assert res_all_asym["cmat_stage2"]["passed"] is False
+    assert res_all_asym["cmat_stage2"]["reason"] == "cmat_symmetry_broken"
+    assert res_all_asym["cmat_stage2"]["max_eta_sym"] > 1.0
+    json.dumps(res_all_asym, allow_nan=False)
+
+    # 3. Localized intra-block off-diagonal bias on xform fails closed even at K=8
+    x_intra_bias = [_sample_lifted(intra_bias=True), _sample_lifted()]
+    res_intra_bias = verify_stage2_hardware_invariance(
+        orig_sc, xf_sc, shots=shots, block_ids=block_ids, orig_cmats=o_sym, xform_cmats=x_intra_bias
+    )
+    assert res_intra_bias["passed"] is False
+    assert res_intra_bias["cmat_stage2"]["passed"] is False
+    assert res_intra_bias["cmat_stage2"]["cmat_n_unique_pairs"] == 36
+    assert res_intra_bias["cmat_stage2"]["max_t_stat"] > res_intra_bias["cmat_stage2"]["t_crit"]
+    json.dumps(res_intra_bias, allow_nan=False)
+
+    # 4. Honest active intra-block off-diagonal matrices pass cleanly, while biased intra-block fails
+    o_act = [_sample_lifted(active_intra=True) for _ in range(3)]
+    x_act_ok = [_sample_lifted(active_intra=True) for _ in range(2)]
+    res_act_ok = verify_stage2_hardware_invariance(
+        orig_sc, xf_sc, shots=8192, block_ids=block_ids, orig_cmats=o_act, xform_cmats=x_act_ok
+    )
+    assert res_act_ok["passed"] is True
+    assert res_act_ok["cmat_stage2"]["passed"] is True
+    assert res_act_ok["cmat_stage2"]["cmat_n_unique_pairs"] == 36
+
+    x_act_bad = [_sample_lifted(active_intra=True, intra_bias=True), _sample_lifted(active_intra=True)]
+    res_act_bad = verify_stage2_hardware_invariance(
+        orig_sc, xf_sc, shots=8192, block_ids=block_ids, orig_cmats=o_act, xform_cmats=x_act_bad
+    )
+    assert res_act_bad["passed"] is False
+    assert res_act_bad["cmat_stage2"]["passed"] is False
+    json.dumps(res_act_bad, allow_nan=False)
+
+
+def test_block_assignments_partition_bijection_invariance_deterministic_and_two_stage(
+    make_synthetic_struct_and_graph: Any,
+) -> None:
+    """SE(3)+permutation invariance permits relabeled block partitions and rejects splits, merges, reassignments, and presence drift."""
+    ref_p = np.array([0, 0, 1, 1, 2, 2], dtype=np.int64)
+    assert _block_partitions_bijective(ref_p, np.array([10, 10, -3, -3, 7, 7], dtype=np.int64)) is True
+    assert _block_partitions_bijective(ref_p, np.array([0, 3, 1, 1, 2, 2], dtype=np.int64)) is False  # split
+    assert _block_partitions_bijective(ref_p, np.array([0, 0, 0, 0, 2, 2], dtype=np.int64)) is False  # merge
+    assert _block_partitions_bijective(ref_p, np.array([0, 1, 0, 1, 2, 2], dtype=np.int64)) is False  # reassignment
+    assert _block_partitions_bijective(ref_p, np.array([0, 0, 1, 1], dtype=np.int64)) is False  # shape mismatch
+
+    n = 24
+    struct, graph = make_synthetic_struct_and_graph(n=n, radius=16.0)
+    entry = BenchmarkEntry(
+        target_id="SYN_BLK",
+        tier="tier1_dev",
+        stratum="preformed",
+        archetype="compact_globular",
+        uniprot_id="P00001",
+        apo_pdb="SYN1",
+        apo_chains=["A"],
+        apo_cif_path="syn.cif",
+        apo_resolution_A=2.0,
+        orthosteric_residues=["A:1", "A:2"],
+        allosteric_residues=["A:15", "A:16", "A:17"],
+        n_residues_apo=n,
+    )
+    canonical_blocks = {f"A:{i + 1}": i // 4 for i in range(n)}
+    canonical_scores = {f"A:{i + 1}": float((i // 4) + 1) * 0.1 for i in range(n)}
+
+    # 1. strict_deterministic: relabeling passes, reassignment/presence mismatch fail (including legacy omitted orig_block_assignments)
+    det_meta = SolverMetadata(
+        solver_name="det_block_solver",
+        family="test",
+        paradigm="classical_physics",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+
+    class _DetBlockSolver:
+        metadata = det_meta
+
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            keys = [r.key for r in st.residues]
+            scores = [canonical_scores[k] for k in keys]
+            is_xf = st.cif_path == "<in-memory-transformed>"
+            if self._mode == "relabel":
+                offset = 100 if is_xf else 0
+                blocks: list[int] | None = [canonical_blocks[k] + offset for k in keys]
+            elif self._mode == "reassign":
+                blocks = [((canonical_blocks[k] + (1 if (is_xf and k == "A:1") else 0)) % 6) for k in keys]
+            elif self._mode == "drop_on_xf":
+                blocks = None if is_xf else [canonical_blocks[k] for k in keys]
+            else:
+                blocks = [canonical_blocks[k] for k in keys] if is_xf else None
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=keys,
+                residue_scores=scores,
+                block_assignments=blocks,
+                metadata=det_meta,
+            )
+
+    orig_sc = np.asarray([canonical_scores[r.key] for r in struct.residues], dtype=np.float64)
+    orig_blk = np.asarray([canonical_blocks[r.key] for r in struct.residues], dtype=np.int64)
+
+    chk_relabel = run_se3_permutation_invariance_check(
+        _DetBlockSolver("relabel"),
+        struct,
+        graph,
+        entry,
+        orig_sc,
+        orig_cmat=None,
+        orig_block_assignments=orig_blk,
+        seed=42,
+        n_rotations=2,
+    )
+    assert chk_relabel["passed"] is True
+
+    # Legacy caller omitting orig_block_assignments still fetches baseline blocks and passes valid relabeling
+    chk_legacy_ok = run_se3_permutation_invariance_check(
+        _DetBlockSolver("relabel"), struct, graph, entry, orig_sc, seed=42, n_rotations=1
+    )
+    assert chk_legacy_ok["passed"] is True
+
+    # Legacy caller catches BOTH drop-to-None AND appear-from-None on block_assignments and connectivity_matrix
+    chk_legacy_drop_blk = run_se3_permutation_invariance_check(
+        _DetBlockSolver("drop_on_xf"), struct, graph, entry, orig_sc, seed=42, n_rotations=1
+    )
+    assert chk_legacy_drop_blk["passed"] is False
+    assert "presence mismatch" in str(chk_legacy_drop_blk["error"])
+
+    class _DropCmatOnXfSolver:
+        metadata = det_meta
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            keys = [r.key for r in st.residues]
+            scores = [canonical_scores[k] for k in keys]
+            is_xf = st.cif_path == "<in-memory-transformed>"
+            cmat = None if is_xf else [[0.0 if i == j else 1.0 for j in range(len(keys))] for i in range(len(keys))]
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=keys,
+                residue_scores=scores,
+                connectivity_matrix=cmat,
+                metadata=det_meta,
+            )
+
+    chk_legacy_drop_cmat = run_se3_permutation_invariance_check(
+        _DropCmatOnXfSolver(), struct, graph, entry, orig_sc, seed=42, n_rotations=1
+    )
+    assert chk_legacy_drop_cmat["passed"] is False
+    assert "connectivity_matrix presence mismatch" in str(chk_legacy_drop_cmat["error"])
+
+    # Legacy caller catches unexpected appearance of block_assignments on transformed frame
+    chk_appear = run_se3_permutation_invariance_check(
+        _DetBlockSolver("appear_on_xf"), struct, graph, entry, orig_sc, seed=42, n_rotations=1
+    )
+    assert chk_appear["passed"] is False
+    assert "presence mismatch" in str(chk_appear["error"])
+
+    chk_reassign = run_se3_permutation_invariance_check(
+        _DetBlockSolver("reassign"),
+        struct,
+        graph,
+        entry,
+        orig_sc,
+        orig_cmat=None,
+        orig_block_assignments=orig_blk,
+        seed=42,
+        n_rotations=1,
+    )
+    assert chk_reassign["passed"] is False
+    assert "Non-bijective" in str(chk_reassign["error"])
+
+    chk_drop = run_se3_permutation_invariance_check(
+        _DetBlockSolver("drop_on_xf"),
+        struct,
+        graph,
+        entry,
+        orig_sc,
+        orig_cmat=None,
+        orig_block_assignments=orig_blk,
+        seed=42,
+        n_rotations=1,
+    )
+    assert chk_drop["passed"] is False
+    assert "presence mismatch" in str(chk_drop["error"])
+
+    # 2. hardware_two_stage: relabeling across repeats & transforms passes; repeat or transform mutation fails closed
+    hw_meta = SolverMetadata(
+        solver_name="hw_block_solver",
+        family="qpu",
+        paradigm="quantum",
+        taxonomy_group="quantum",
+        track="C",
+        uses_orthosteric_seed=False,
+        invariance_mode="hardware_two_stage",
+        quantum_execution_mode="noisy_simulator",
+        hardware_tier="5A_NISQ",
+        hardware_provenance={
+            "backend_name": "ibm_mock",
+            "shots_per_circuit": 8192,
+            "n_qubits": 6,
+            "n_1q_gates": 24,
+            "n_2q_gates": 16,
+            "depth_2q": 8,
+            "gate_basis": ["rz", "sx", "cx"],
+        },
+    )
+    p_blocks = np.array([0.05, 0.10, 0.15, 0.20, 0.23, 0.27], dtype=np.float64)
+
+    class _HwBlockSolver:
+        metadata = hw_meta
+
+        def __init__(self, mode: str) -> None:
+            self._mode = mode
+
+        def build_premeasurement_artifact(
+            self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42
+        ) -> PreMeasurementArtifact:
+            keys = [r.key for r in st.residues]
+            return PreMeasurementArtifact(
+                artifact_kind="ideal_expectation",
+                unit_keys=keys,
+                ideal_scores=[float(p_blocks[canonical_blocks[k]]) for k in keys],
+            )
+
+        def solve(self, st: CleanedStructure, gr: GraphBundle, ortho: list[str], *, seed: int = 42) -> SolverOutput:
+            rng_s = np.random.default_rng(seed)
+            sampled = rng_s.multinomial(8192, p_blocks) / 8192.0
+            keys = [r.key for r in st.residues]
+            scores = [float(sampled[canonical_blocks[k]]) for k in keys]
+            is_xf = st.cif_path == "<in-memory-transformed>"
+            is_rep = (not is_xf) and (seed != 42)
+            if self._mode == "relabel":
+                shift = 50 + (seed % 7)
+                blocks: list[int] | None = [canonical_blocks[k] + shift for k in keys]
+            elif self._mode == "bad_repeat":
+                blocks = [((canonical_blocks[k] + (1 if (is_rep and k == "A:1") else 0)) % 6) for k in keys]
+            elif self._mode == "bad_xf":
+                blocks = [((canonical_blocks[k] + (1 if (is_xf and k == "A:1") else 0)) % 6) for k in keys]
+            else:
+                blocks = None if is_xf else [canonical_blocks[k] for k in keys]
+            return SolverOutput(
+                target_id=st.pdb_id,
+                residue_keys=keys,
+                residue_scores=scores,
+                block_assignments=blocks,
+                metadata=hw_meta,
+            )
+
+    base_hw_out = _HwBlockSolver("relabel").solve(struct, graph, [], seed=42)
+    base_hw_sc, _ = align_solver_output(struct, base_hw_out)
+    base_hw_blk = align_block_assignments(struct, base_hw_out)
+
+    chk_hw_ok = run_se3_permutation_invariance_check(
+        _HwBlockSolver("relabel"),
+        struct,
+        graph,
+        entry,
+        base_hw_sc,
+        orig_cmat=None,
+        orig_block_assignments=base_hw_blk,
+        seed=42,
+        n_rotations=2,
+    )
+    assert chk_hw_ok["passed"] is True
+
+    chk_hw_bad_rep = run_se3_permutation_invariance_check(
+        _HwBlockSolver("bad_repeat"),
+        struct,
+        graph,
+        entry,
+        base_hw_sc,
+        orig_cmat=None,
+        orig_block_assignments=base_hw_blk,
+        seed=42,
+        n_rotations=1,
+    )
+    assert chk_hw_bad_rep["passed"] is False
+    assert "Non-bijective" in str(chk_hw_bad_rep["error"])
+
+    chk_hw_bad_xf = run_se3_permutation_invariance_check(
+        _HwBlockSolver("bad_xf"),
+        struct,
+        graph,
+        entry,
+        base_hw_sc,
+        orig_cmat=None,
+        orig_block_assignments=base_hw_blk,
+        seed=42,
+        n_rotations=1,
+    )
+    assert chk_hw_bad_xf["passed"] is False
+    assert "Non-bijective" in str(chk_hw_bad_xf["error"])
+
+    chk_hw_drop_xf = run_se3_permutation_invariance_check(
+        _HwBlockSolver("drop_xf"),
+        struct,
+        graph,
+        entry,
+        base_hw_sc,
+        orig_cmat=None,
+        orig_block_assignments=base_hw_blk,
+        seed=42,
+        n_rotations=1,
+    )
+    assert chk_hw_drop_xf["passed"] is False
+    assert "presence" in str(chk_hw_drop_xf["error"])
+
+
+def test_unified_trapezoid_soft_rank_exactness_reversal_continuity_and_scale_stability() -> None:
+    """Unified O(M log M) _noise_band_spearman matches O(M^2), enforces -1.0 reversals across all M, is continuous at 512/513, and handles extreme scales/shifts."""
+    assert not hasattr(inv_mod, "_tie_band_ranks_fast")
+
+    rng = np.random.default_rng(2026)
+
+    # 1. Exact O(M log M) vs naive O(M^2) for _soft_band_ranks and _trapezoid_ref_smooth
+    for m in (4, 16, 64, 512, 513):
+        x = rng.normal(0.0, 1.0, size=m)
+        ref = rng.normal(0.0, 1.0, size=m)
+        delta = 0.25
+        d_hi = 0.50
+
+        s_fast = inv_mod._soft_band_ranks(x, delta)
+        s_naive = 0.5 * (float(m) + 1.0) + 0.5 * np.sum(np.clip((x[:, None] - x[None, :]) / delta, -1.0, 1.0), axis=1)
+        assert float(np.max(np.abs(s_fast - s_naive))) / float(m) <= 1e-13
+
+        t_fast = inv_mod._trapezoid_ref_smooth(x, ref, delta, d_hi)
+        w = np.clip((d_hi - np.abs(ref[:, None] - ref[None, :])) / (d_hi - delta), 0.0, 1.0)
+        t_naive = (w @ x) / np.sum(w, axis=1)
+        assert float(np.max(np.abs(t_fast - t_naive))) <= 1e-12
+
+    # 2. Exact -1.0 reversal antisymmetry and +1.0 identity for m=4, 16, 512, 513, 780 across span regimes
+    for m in (4, 16, 512, 513, 780):
+        z = rng.normal(0.0, 1.0, size=m)
+        for mult in (0.5, 1.5, 10.0):
+            a = (z - z.min()) / (z.max() - z.min()) * (mult * 0.1)
+            assert inv_mod._noise_band_spearman(a, -a, 0.1) == pytest.approx(-1.0, abs=1e-12)
+            assert inv_mod._noise_band_spearman(a, a, 0.1) == pytest.approx(1.0, abs=1e-12)
+
+    # 3. Smooth continuity across m=512 vs m=513 (zero branch cliff)
+    x513 = rng.normal(0.0, 1.0, size=513)
+    y513 = x513 + rng.normal(0.0, 0.05, size=513)
+    rho512 = inv_mod._noise_band_spearman(x513[:512], y513[:512], 0.2, ref=x513[:512])
+    rho513 = inv_mod._noise_band_spearman(x513, y513, 0.2, ref=x513)
+    assert abs(rho512 - rho513) < 0.01
+
+    # 4. Extreme scale (1e-200, 1e200) and large offset (1e9) stability without RuntimeWarnings
+    base_a = rng.normal(0.0, 1.0, size=64)
+    base_b = base_a + rng.normal(0.0, 0.1, size=64)
+    ref_rho = inv_mod._noise_band_spearman(base_a, base_b, 0.2, ref=base_a)
+    for sa, sb, sd, sr in (
+        (base_a * 1e-200, base_b * 1e-200, 0.2e-200, base_a * 1e-200),
+        (base_a * 1e200, base_b * 1e200, 0.2e200, base_a * 1e200),
+        (base_a + 1e9, base_b + 1e9, 0.2, base_a + 1e9),
+    ):
+        assert inv_mod._noise_band_spearman(sa, sb, sd, ref=sr) == pytest.approx(ref_rho, abs=1e-6)
+        assert inv_mod._noise_band_spearman(sa, -sa, sd, ref=-sa) == pytest.approx(-1.0, abs=1e-6)
+
+    # 5. Stage-2 rejects reversed m=513 scores and reversed N=40 (m=780) connectivity matrices
+    p513 = np.linspace(0.1, 1.0, 513)
+    sig513 = 0.05 * float(np.std(p513))
+    o513 = [p513 + rng.normal(0.0, sig513, size=513) for _ in range(3)]
+    x513_rev = [p513.mean() - (p513 - p513.mean()) + rng.normal(0.0, sig513, size=513) for _ in range(2)]
+    res513 = verify_stage2_hardware_invariance(o513, x513_rev, shots=4096)
+    assert res513["passed"] is False
+    assert res513["min_xf_rho"] < -0.9
+
+    n40 = 40
+    p40 = np.linspace(0.1, 1.0, n40)
+    sig40 = 0.03 * float(np.std(p40))
+    o40 = [p40 + rng.normal(0.0, sig40, size=n40) for _ in range(3)]
+    x40 = [p40 + rng.normal(0.0, sig40, size=n40) for _ in range(2)]
+    triu40 = np.triu_indices(n40, k=1)
+    c0 = rng.uniform(0.1, 1.0, size=triu40[0].size)
+    csig = 0.03 * float(np.std(c0))
+
+    def _mk_c40(vals: np.ndarray) -> np.ndarray:
+        mat = np.zeros((n40, n40), dtype=np.float64)
+        mat[triu40] = vals
+        return mat + mat.T
+
+    o_c40 = [_mk_c40(c0 + rng.normal(0.0, csig, size=c0.size)) for _ in range(3)]
+    x_c40_rev = [
+        _mk_c40(c0.mean() - (c0 - c0.mean()) + rng.normal(0.0, csig, size=c0.size)),
+        _mk_c40(c0 + rng.normal(0.0, csig, size=c0.size)),
+    ]
+    res_c40 = verify_stage2_hardware_invariance(o40, x40, shots=16384, orig_cmats=o_c40, xform_cmats=x_c40_rev)
+    assert res_c40["passed"] is False
+    assert res_c40["cmat_stage2"]["passed"] is False
+    assert res_c40["cmat_stage2"]["min_xf_rho"] < -0.9
+
+    # 6. Non-finite (NaN/Inf) inputs, non-finite delta/delta_hi, and mismatched shapes fail closed to 0.0 with zero RuntimeWarnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert inv_mod._safe_spearman(np.array([1.0, 2.0, np.inf]), np.array([1.0, 2.0, 3.0])) == 0.0
+        assert inv_mod._safe_spearman(np.array([1.0, 2.0, np.nan]), np.array([1.0, 2.0, np.nan])) == 0.0
+        assert inv_mod._safe_spearman(np.array([np.nan]), np.array([np.nan])) == 0.0
+        assert inv_mod._safe_spearman(np.array([1.0, 2.0]), np.array([1.0, 2.0, 3.0])) == 0.0
+
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0, np.nan]), np.array([1.0, 2.0, np.nan]), 0.1) == 0.0
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0, np.inf]), np.array([1.0, 2.0, 3.0]), 0.1) == 0.0
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0, 3.0]), np.array([-np.inf, 2.0, 3.0]), 0.1) == 0.0
+        assert (
+            inv_mod._noise_band_spearman(
+                np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), 0.1, ref=np.array([1.0, np.nan, 3.0])
+            )
+            == 0.0
+        )
+        assert (
+            inv_mod._noise_band_spearman(
+                np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), 0.1, ref=np.array([1.0, np.inf, 3.0])
+            )
+            == 0.0
+        )
+        assert inv_mod._noise_band_spearman(np.array([np.nan]), np.array([np.nan]), 0.1) == 0.0
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), float("nan")) == 0.0
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), float("inf")) == 0.0
+        assert (
+            inv_mod._noise_band_spearman(
+                np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), 0.1, delta_hi=float("nan")
+            )
+            == 0.0
+        )
+        assert (
+            inv_mod._noise_band_spearman(
+                np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), 0.1, delta_hi=float("inf")
+            )
+            == 0.0
+        )
+        assert inv_mod._noise_band_spearman(np.array([1.0, 2.0]), np.array([1.0, 2.0, 3.0]), 0.1) == 0.0
+        assert (
+            inv_mod._noise_band_spearman(
+                np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), 0.1, ref=np.array([1.0, 2.0])
+            )
+            == 0.0
+        )
+
+        # 7. Asymmetric 1e308 extreme-magnitude vectors never overflow or flatten to 1.0
+        a_ext = np.array([-1.5e308, -1.2e308, -1.0e308, 1e308, 1e308, 1e308, 1e308], dtype=np.float64)
+        b_ext = np.array([-1.0e308, -1.2e308, -1.5e308, 1e308, 1e308, 1e308, 1e308], dtype=np.float64)
+        assert inv_mod._noise_band_spearman(a_ext, b_ext, 1.0) == pytest.approx(19.0 / 23.0, abs=1e-12)
+
+        # Asymmetric 1e308 with proportional delta=1e307 (delta / s_max > 0) matches unit-scaled reference
+        scale_ext = 1.5e308
+        rho_ext_prop = inv_mod._noise_band_spearman(a_ext, b_ext, 1e307)
+        rho_unit_prop = inv_mod._noise_band_spearman(a_ext / scale_ext, b_ext / scale_ext, 1e307 / scale_ext)
+        assert rho_ext_prop == pytest.approx(rho_unit_prop, abs=1e-12)
+        assert rho_ext_prop < 0.99
+
+        # Direct _trapezoid_ref_smooth and _soft_threshold_toward on asymmetric 1e308 emit 0 warnings and stay finite
+        sm_ext = inv_mod._trapezoid_ref_smooth(a_ext, b_ext, 1e307, 2e307)
+        assert np.all(np.isfinite(sm_ext))
+        assert float(np.ptp(sm_ext / scale_ext)) > 0.5
+        st_ext = inv_mod._soft_threshold_toward(a_ext, sm_ext, 1e307)
+        assert np.all(np.isfinite(st_ext))
     assert not caught

@@ -852,3 +852,63 @@ def test_compare_runs_rejects_bool_seed_and_n_resamples(
         compare_runs(p_base, [p_cand], n_resamples=True, seed=42)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="n_resamples"):
         compare_runs(p_base, [p_cand], n_resamples=0, seed=42)
+
+
+def test_compare_runs_parity_filters_rank1_stability_and_allows_compatible_harness_versions(
+    tmp_path: Path,
+    make_synthetic_run_report: Any,
+) -> None:
+    """rank1_stability excludes non-comparable candidates (None if none comparable), and 0.6.0/0.6.1 runs interoperate."""
+    n = 8
+    base_a = make_synthetic_run_report(
+        solver_name="base_a",
+        track="A",
+        pr_aucs=[0.20] * n,
+        aurocs=[0.65] * n,
+        max_jis=[0.25] * n,
+        harness_version="0.6.0",
+    )
+    cand_a = make_synthetic_run_report(
+        solver_name="cand_a_comparable",
+        track="A",
+        pr_aucs=[0.35] * n,
+        aurocs=[0.75] * n,
+        max_jis=[0.35] * n,
+        harness_version="0.6.1",
+    )
+    cand_b_uncomparable = make_synthetic_run_report(
+        solver_name="cand_b_uncomparable",
+        track="B",
+        pr_aucs=[0.90] * n,
+        aurocs=[0.95] * n,
+        max_jis=[0.80] * n,
+        harness_version="0.6.1",
+    )
+
+    p_base = tmp_path / "base_060.json"
+    p_cand_a = tmp_path / "cand_a_061.json"
+    p_cand_b = tmp_path / "cand_b_061.json"
+    p_base.write_text(base_a.model_dump_json(), encoding="utf-8")
+    p_cand_a.write_text(cand_a.model_dump_json(), encoding="utf-8")
+    p_cand_b.write_text(cand_b_uncomparable.model_dump_json(), encoding="utf-8")
+
+    # 0.6.0 baseline + 0.6.1 candidates allowed; report stamps current HARNESS_VERSION
+    cmp_mixed = compare_runs(p_base, [p_cand_a, p_cand_b], n_resamples=200, seed=42)
+    assert cmp_mixed.harness_version == HARNESS_VERSION
+    assert cmp_mixed.rank1_stability is not None
+    assert set(cmp_mixed.rank1_stability.keys()) == {"base_a", "cand_a_comparable"}
+    assert "cand_b_uncomparable" not in cmp_mixed.rank1_stability
+    assert sum(cmp_mixed.rank1_stability.values()) == pytest.approx(1.0)
+
+    # Zero parity-comparable candidates -> rank1_stability is None
+    cmp_none = compare_runs(p_base, [p_cand_b], n_resamples=200, seed=42)
+    assert cmp_none.comparisons[0].parity_comparable is False
+    assert cmp_none.rank1_stability is None
+
+    # Incompatible harness versions (0.5.1, 0.7.0) against 0.6.0/0.6.1 MUST fail closed
+    for bad_ver in ("0.5.1", "0.7.0"):
+        bad_cand = cand_a.model_copy(update={"harness_version": bad_ver})
+        p_bad = tmp_path / f"cand_{bad_ver.replace('.', '_')}.json"
+        p_bad.write_text(bad_cand.model_dump_json(), encoding="utf-8")
+        with pytest.raises(ValueError, match="harness_version"):
+            compare_runs(p_base, [p_bad], n_resamples=100, seed=42)

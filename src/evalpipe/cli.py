@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from evalpipe._validation import loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys
-from evalpipe._version import HARNESS_VERSION
+from evalpipe._version import HARNESS_VERSION, PROTOCOL_VERSION
 from evalpipe.compare import compare_runs, render_comparison_rich_table
 from evalpipe.connectivity import compare_connectivity_directories
 from evalpipe.contract import (
@@ -31,7 +31,8 @@ from evalpipe.specificity import evaluate_specificity, evaluate_specificity_pred
 app = typer.Typer(
     name="evalpipe",
     help=(
-        f"Scientific-neutral evaluation harness and team comparison CLI (evalpipe v{HARNESS_VERSION} / Protocol v3.5)."
+        f"Scientific-neutral evaluation harness and team comparison CLI "
+        f"(evalpipe v{HARNESS_VERSION} / Protocol v{PROTOCOL_VERSION})."
     ),
     add_completion=False,
 )
@@ -295,14 +296,14 @@ def evaluate_cmd(
         console.print(f"Report written to: {_resolve_output_path(output, root)}")
 
 
-def _parse_target_list_option(raw: str | None) -> list[str] | None:
+def _parse_target_list_option(raw: str | None, *, root: Path | None = None) -> list[str] | None:
     """Parse comma-separated target IDs or a path to a JSON list / newline-delimited file."""
     if raw is None:
         return None
     stripped = raw.strip()
     if not stripped:
         return []
-    p = Path(stripped)
+    p = _resolve_input_path(Path(stripped), root) if root is not None else Path(stripped)
     if p.is_file():
         text = p.read_text(encoding="utf-8").strip()
         if not text:
@@ -396,8 +397,8 @@ def compare_cmd(
     """Compare one or more candidate evaluation runs against a baseline with fairness & track-parity guards."""
     root = default_repo_root()
     try:
-        parsed_target_ids = _parse_target_list_option(target_ids)
-        parsed_exclude_targets = _parse_target_list_option(exclude_targets)
+        parsed_target_ids = _parse_target_list_option(target_ids, root=root)
+        parsed_exclude_targets = _parse_target_list_option(exclude_targets, root=root)
         resolved_baseline = _resolve_input_path(baseline, root)
         resolved_candidates = [_resolve_input_path(c, root) for c in candidates]
         report = compare_runs(

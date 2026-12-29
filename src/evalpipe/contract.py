@@ -1,6 +1,6 @@
 """Canonical solver, task, evaluation run, comparison, and distillation contracts for evalpipe.
 
-This module is the single source of truth for the ``evalpipe 0.6.0`` (Protocol v3.5)
+This module is the single source of truth for the ``evalpipe 0.6.1`` (Protocol v3.5)
 5-Paradigm MECE solver interface, two-stage quantum invariance artifacts, run schemas,
 and Pydantic-validated compact distillation models. ``src/allostery/interface.py``
 re-exports the solver contract from here so that ``allostery`` and ``submissions``
@@ -681,10 +681,27 @@ class SolverMetadata(_StrictJsonModel):
                     f"Gate-based hardware_tier='{self.hardware_tier}' requires hardware_provenance "
                     f"keys {required}; missing {missing}."
                 )
-            _parse_provenance_int(prov, "n_qubits", tier=self.hardware_tier, min_value=1)
+            n_q = _parse_provenance_int(prov, "n_qubits", tier=self.hardware_tier, min_value=1)
             _parse_provenance_int(prov, "n_1q_gates", tier=self.hardware_tier, min_value=0)
             n_2q = _parse_provenance_int(prov, "n_2q_gates", tier=self.hardware_tier, min_value=0)
             d_2q = _parse_provenance_int(prov, "depth_2q", tier=self.hardware_tier, min_value=0)
+            if d_2q > n_2q:
+                raise ValueError(
+                    f"hardware_tier='{self.hardware_tier}' requires depth_2q <= n_2q_gates "
+                    f"(got depth_2q={d_2q} > n_2q_gates={n_2q})."
+                )
+            if n_2q > 0:
+                if n_q < 2:
+                    raise ValueError(
+                        f"hardware_tier='{self.hardware_tier}' requires n_qubits >= 2 when n_2q_gates > 0 "
+                        f"(got n_qubits={n_q}, n_2q_gates={n_2q})."
+                    )
+                min_d_2q = math.ceil(n_2q / (n_q // 2))
+                if d_2q < min_d_2q:
+                    raise ValueError(
+                        f"hardware_tier='{self.hardware_tier}' requires depth_2q >= ceil(n_2q_gates / floor(n_qubits / 2)) "
+                        f"(got depth_2q={d_2q} < {min_d_2q} for n_2q_gates={n_2q}, n_qubits={n_q})."
+                    )
             raw_basis = prov.get("gate_basis")
             if isinstance(raw_basis, str):
                 basis_ok = bool(raw_basis.strip())
@@ -738,8 +755,14 @@ class SolverMetadata(_StrictJsonModel):
                         "hardware_tier='5B_Early_FTQC' must separately report "
                         "'data_loading_2q_gates' and 'evolution_2q_gates' in hardware_provenance."
                     )
-                _parse_provenance_int(prov, "data_loading_2q_gates", tier=self.hardware_tier, min_value=0)
-                _parse_provenance_int(prov, "evolution_2q_gates", tier=self.hardware_tier, min_value=0)
+                dl_2q = _parse_provenance_int(prov, "data_loading_2q_gates", tier=self.hardware_tier, min_value=0)
+                ev_2q = _parse_provenance_int(prov, "evolution_2q_gates", tier=self.hardware_tier, min_value=0)
+                if dl_2q + ev_2q != n_2q:
+                    raise ValueError(
+                        "hardware_tier='5B_Early_FTQC' requires "
+                        "data_loading_2q_gates + evolution_2q_gates == n_2q_gates "
+                        f"(got {dl_2q} + {ev_2q} = {dl_2q + ev_2q} != {n_2q})."
+                    )
                 if n_2q <= 2000 and self.quantum_execution_mode != "subspace_reference_sim":
                     raise ValueError(
                         f"hardware_tier='5B_Early_FTQC' requires n_2q_gates > 2000 (got {n_2q}); "
@@ -1573,11 +1596,11 @@ def validate_external_predictions_provenance(
 
     raw_beta = raw_doc.get("beta")
     if raw_beta is not None and expected_beta is not None:
-        if isinstance(raw_beta, bool):
+        if isinstance(raw_beta, (bool, np.bool_)):
             raise ValueError(f"Provenance mismatch: predictions beta={raw_beta!r} must be a finite number, not bool.")
         try:
             beta_val = float(raw_beta)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"Provenance mismatch: predictions beta={raw_beta!r} is not a valid number.") from exc
         if not math.isfinite(beta_val) or abs(beta_val - float(expected_beta)) > 1e-9:
             raise ValueError(f"Provenance mismatch: predictions beta={raw_beta} != expected beta={expected_beta}.")
@@ -2071,6 +2094,10 @@ class DistilledZeroLeakageRow(_StrictJsonModel):
     vs_fpocket_volume: DistilledComparisonEntry | None = None
     vs_classical_leader: DistilledComparisonEntry | None = None
     vs_p2rank: DistilledComparisonEntry | None = None
+    vs_naive_proximity: DistilledComparisonEntry | None = None
+    vs_seeded_classical_leader: DistilledComparisonEntry | None = None
+    vs_random_noise: DistilledComparisonEntry | None = None
+    vs_track_a_classical_leader: DistilledComparisonEntry | None = None
 
     @field_validator("n_clean", mode="before")
     @classmethod
@@ -2099,6 +2126,9 @@ class DistilledParadigmComparisonsReport(_DistilledDocumentHeader):
     n_targets: int
     global_holm_family_size: int | None = None
     classical_leader: str | None = None
+    seeded_track_a_classical_leader: str | None = None
+    seeded_track_b_classical_leader: str | None = None
+    track_a_classical_leader: str | None = None
     families: dict[str, DistilledComparisonReport] = Field(default_factory=dict)
     detrending_ablation_pairs: list[DistilledComparisonEntry] | None = None
     zero_leakage_comparisons_ref: str | None = None
@@ -2127,6 +2157,9 @@ class DistilledLeakageComparisonReport(_DistilledDocumentHeader):
     n_targets: int
     global_holm_family_size: int | None = None
     classical_leader: str | None = None
+    seeded_track_a_classical_leader: str | None = None
+    seeded_track_b_classical_leader: str | None = None
+    track_a_classical_leader: str | None = None
     zero_leakage_l2_l3: list[DistilledZeroLeakageRow] = Field(default_factory=list)
     zero_leakage_strict_l0: list[DistilledZeroLeakageRow] = Field(default_factory=list)
 

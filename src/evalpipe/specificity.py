@@ -876,6 +876,10 @@ def evaluate_specificity(
     cohort via ``negative_target_ids`` (both strictly validated against the locked
     manifests while preserving exact full-tier manifest SHA-256 provenance).
     """
+    beta = _validate_finite_float(beta, "beta", min_value=0.0, strict_low=True)
+    timeout_sec = _validate_finite_float(timeout_sec, "timeout_sec", min_value=0.0, strict_low=True)
+    stall_timeout_sec = _validate_finite_float(stall_timeout_sec, "stall_timeout_sec", min_value=0.0, strict_low=True)
+    n_spatial_permutations = _validate_strict_int(n_spatial_permutations, "n_spatial_permutations", min_value=2)
     _enforce_holdout_guard(
         positive_tier,
         confirm_one_shot_holdout=confirm_one_shot_holdout,
@@ -1143,6 +1147,8 @@ def evaluate_specificity_predictions(
     Provides 100% parity with ``evaluate_specificity`` for external GPU / cloud-QPU /
     non-Python workflows without requiring a live Python solver class.
     """
+    beta = _validate_finite_float(beta, "beta", min_value=0.0, strict_low=True)
+    n_spatial_permutations = _validate_strict_int(n_spatial_permutations, "n_spatial_permutations", min_value=2)
     _enforce_holdout_guard(
         positive_tier,
         confirm_one_shot_holdout=confirm_one_shot_holdout,
@@ -1291,9 +1297,12 @@ def evaluate_specificity_predictions(
                 if raw_rt is None:
                     parsed_rt = 0.0
                 else:
-                    if isinstance(raw_rt, bool):
+                    if isinstance(raw_rt, (bool, np.bool_)):
                         raise ValueError("runtime_sec must be a finite non-negative float, not bool.")
-                    parsed_rt = float(raw_rt)
+                    try:
+                        parsed_rt = float(raw_rt)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError(f"runtime_sec must be finite and non-negative, got {raw_rt!r}.") from exc
                     if not math.isfinite(parsed_rt) or parsed_rt < 0.0:
                         raise ValueError(f"runtime_sec must be finite and non-negative, got {raw_rt!r}.")
                 out_obj = SolverOutput(

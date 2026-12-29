@@ -51,6 +51,20 @@ from evalpipe.watchdog import (
 )
 
 _CMAT_UNSET: Any = object()
+_BLOCKS_UNSET: Any = object()
+
+
+def _block_partitions_bijective(ref_blocks: np.ndarray, other_blocks: np.ndarray) -> bool:
+    """Return True iff two 1D integer block assignments induce the exact same partition up to label bijection."""
+    ref_arr = np.asarray(ref_blocks, dtype=np.int64)
+    other_arr = np.asarray(other_blocks, dtype=np.int64)
+    if ref_arr.ndim != 1 or other_arr.ndim != 1 or ref_arr.shape != other_arr.shape:
+        return False
+    n_ref = int(np.unique(ref_arr).size)
+    n_other = int(np.unique(other_arr).size)
+    if n_ref != n_other:
+        return False
+    return len(set(zip(ref_arr.tolist(), other_arr.tolist(), strict=True))) == n_ref
 
 
 def align_solver_output(
@@ -436,10 +450,14 @@ def verify_premeasurement_artifact_invariance(
 
 
 def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
-    if a.size < 2:
-        return 1.0
     a_arr = np.asarray(a, dtype=np.float64)
     b_arr = np.asarray(b, dtype=np.float64)
+    if a_arr.ndim != 1 or b_arr.ndim != 1 or a_arr.shape != b_arr.shape:
+        return 0.0
+    if not (bool(np.all(np.isfinite(a_arr))) and bool(np.all(np.isfinite(b_arr)))):
+        return 0.0
+    if a_arr.size < 2:
+        return 1.0
     a_min, a_max = float(np.min(a_arr)), float(np.max(a_arr))
     b_min, b_max = float(np.min(b_arr)), float(np.max(b_arr))
     a_mag = max(abs(a_min), abs(a_max))
@@ -460,6 +478,245 @@ def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
         return 0.0
     val = float(spearmanr(a_arr, b_arr).statistic)
     return 0.0 if not math.isfinite(val) else val
+
+
+def _soft_band_ranks(x: np.ndarray, delta: float) -> np.ndarray:
+    """Compute exact O(M log M) continuous piecewise-linear soft ranks with bandwidth ``delta``."""
+    m = int(x.size)
+    if m == 0:
+        return np.empty(0, dtype=np.float64)
+    x_arr = np.asarray(x, dtype=np.float64)
+    x_min = float(np.min(x_arr))
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        u = (x_arr - x_min) / float(delta)
+    if not bool(np.all(np.isfinite(u))):
+        # Bandwidth is vanishingly small compared to signal span: reduces to exact midranks.
+        u_s = np.sort(x_arr)
+        left = np.searchsorted(u_s, x_arr, side="left")
+        right = np.searchsorted(u_s, x_arr, side="right")
+        return 0.5 * (left.astype(np.float64) + right.astype(np.float64) + 1.0)
+    u_s = np.sort(u)
+    pref = np.empty(m + 1, dtype=np.float64)
+    pref[0] = 0.0
+    np.cumsum(u_s, out=pref[1:])
+    left = np.searchsorted(u_s, u - 1.0, side="left")
+    right = np.searchsorted(u_s, u + 1.0, side="right")
+    mid_sum = (right - left).astype(np.float64) * u - (pref[right] - pref[left])
+    return 0.5 * (float(m) + 1.0) + 0.5 * (left.astype(np.float64) - (float(m) - right.astype(np.float64)) + mid_sum)
+
+
+def _trapezoid_ref_smooth(vals: np.ndarray, ref: np.ndarray, delta: float, delta_hi: float) -> np.ndarray:
+    """Compute exact O(M log M) flat-top trapezoid kernel smoothing of ``vals`` over ``ref``."""
+    m = int(vals.size)
+    if m == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(ref, kind="mergesort")
+    r_s = np.asarray(ref, dtype=np.float64)[order]
+    v_s = np.asarray(vals, dtype=np.float64)[order]
+
+    v_sorted = np.sort(v_s)
+    if m % 2 == 1:
+        v_med = float(v_sorted[m // 2])
+    else:
+        v_med = 0.5 * float(v_sorted[m // 2 - 1]) + 0.5 * float(v_sorted[m // 2])
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        v_dev = v_s - v_med
+    v_scale = float(np.max(np.abs(v_dev))) if v_dev.size > 0 else 0.0
+    if not math.isfinite(v_scale):
+        v_abs_max = float(np.max(np.abs(v_s))) if v_s.size > 0 else 0.0
+        if not math.isfinite(v_abs_max) or v_abs_max <= 0.0:
+            return np.zeros(m, dtype=np.float64)
+        v_med = 0.0
+        v_scale = v_abs_max
+        v_u = v_s / v_scale
+    elif v_scale <= 0.0:
+        return np.full(m, v_med, dtype=np.float64)
+    else:
+        v_u = v_dev / v_scale
+
+    h = max(float(delta_hi), float(delta) * (1.0 + 1e-9))
+    u0 = float(delta) / h
+    inv_span = 1.0 / max(1.0 - u0, 1e-12)
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        gaps = np.flatnonzero(np.diff(r_s) > h)
+    starts = np.concatenate(([0], gaps + 1))
+    ends = np.concatenate((gaps + 1, [m]))
+
+    out_s = np.empty(m, dtype=np.float64)
+    for s_idx, e_idx in zip(starts.tolist(), ends.tolist(), strict=True):
+        if e_idx - s_idx == 1:
+            out_s[s_idx] = v_u[s_idx]
+            continue
+        r_comp = r_s[s_idx:e_idx]
+        v_comp = v_u[s_idx:e_idx]
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            rc = (r_comp - r_comp[0]) / h
+        if not bool(np.all(np.isfinite(rc))):
+            out_s[s_idx:e_idx] = v_comp
+            continue
+        k = e_idx - s_idx
+        p_r = np.empty(k + 1, dtype=np.float64)
+        p_v = np.empty(k + 1, dtype=np.float64)
+        p_rv = np.empty(k + 1, dtype=np.float64)
+        p_r[0] = 0.0
+        p_v[0] = 0.0
+        p_rv[0] = 0.0
+        np.cumsum(rc, out=p_r[1:])
+        np.cumsum(v_comp, out=p_v[1:])
+        np.cumsum(rc * v_comp, out=p_rv[1:])
+
+        l_out = np.searchsorted(rc, rc - 1.0, side="left")
+        l_in = np.searchsorted(rc, rc - u0, side="left")
+        r_in = np.searchsorted(rc, rc + u0, side="right")
+        r_out = np.searchsorted(rc, rc + 1.0, side="right")
+
+        # Flat core [l_in, r_in): weight = 1
+        w_c = (r_in - l_in).astype(np.float64)
+        num_c = p_v[r_in] - p_v[l_in]
+
+        # Left ramp [l_out, l_in): weight = inv_span * ((1 - rc_i) + rc_j)
+        cnt_l = (l_in - l_out).astype(np.float64)
+        w_l = inv_span * (cnt_l * (1.0 - rc) + (p_r[l_in] - p_r[l_out]))
+        num_l = inv_span * ((1.0 - rc) * (p_v[l_in] - p_v[l_out]) + (p_rv[l_in] - p_rv[l_out]))
+
+        # Right ramp [r_in, r_out): weight = inv_span * ((1 + rc_i) - rc_j)
+        cnt_r = (r_out - r_in).astype(np.float64)
+        w_r = inv_span * (cnt_r * (1.0 + rc) - (p_r[r_out] - p_r[r_in]))
+        num_r = inv_span * ((1.0 + rc) * (p_v[r_out] - p_v[r_in]) - (p_rv[r_out] - p_rv[r_in]))
+
+        out_s[s_idx:e_idx] = (num_l + num_c + num_r) / np.maximum(w_l + w_c + w_r, 1e-30)
+
+    out = np.empty(m, dtype=np.float64)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        out[order] = out_s * v_scale + v_med
+    return out
+
+
+def _soft_threshold_toward(vals: np.ndarray, center: np.ndarray, radius: float) -> np.ndarray:
+    """Soft-threshold ``vals`` toward ``center`` by dead-zone radius ``radius``."""
+    v_arr = np.asarray(vals, dtype=np.float64)
+    c_arr = np.asarray(center, dtype=np.float64)
+    r_f = float(radius)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        diff = v_arr - c_arr
+    if bool(np.all(np.isfinite(diff))):
+        return c_arr + np.sign(diff) * np.maximum(0.0, np.abs(diff) - r_f)
+    scale = max(
+        float(np.max(np.abs(v_arr))) if v_arr.size > 0 else 0.0,
+        float(np.max(np.abs(c_arr))) if c_arr.size > 0 else 0.0,
+        r_f if math.isfinite(r_f) else 0.0,
+    )
+    if not math.isfinite(scale) or scale <= 0.0:
+        return c_arr.copy()
+    v_s = v_arr / scale
+    c_s = c_arr / scale
+    r_s = r_f / scale
+    diff_s = v_s - c_s
+    return (c_s + np.sign(diff_s) * np.maximum(0.0, np.abs(diff_s) - r_s)) * scale
+
+
+def _noise_band_spearman(
+    a: np.ndarray,
+    b: np.ndarray,
+    delta: float,
+    *,
+    ref: np.ndarray | None = None,
+    delta_hi: float | None = None,
+) -> float:
+    """Compute unified exact O(M log M) trapezoid reference-shrunk soft-rank Spearman correlation.
+
+    When ``delta <= 0``, reduces identically to ``_safe_spearman(a, b)``. For ``delta > 0``,
+    values within ``delta`` of their flat-top trapezoid reference-neighborhood average are
+    soft-thresholded to suppress spurious within-group tie flips on symmetric homo-oligomers
+    while leaving cross-group swaps and global reversals unblurred at all sizes ``M``.
+    """
+    a_arr = np.asarray(a, dtype=np.float64)
+    b_arr = np.asarray(b, dtype=np.float64)
+    ref_vec = b_arr if ref is None else np.asarray(ref, dtype=np.float64)
+    if (
+        a_arr.ndim != 1
+        or b_arr.ndim != 1
+        or ref_vec.ndim != 1
+        or a_arr.shape != b_arr.shape
+        or ref_vec.shape != a_arr.shape
+    ):
+        return 0.0
+    if not (
+        bool(np.all(np.isfinite(a_arr))) and bool(np.all(np.isfinite(b_arr))) and bool(np.all(np.isfinite(ref_vec)))
+    ):
+        return 0.0
+    if isinstance(delta, (bool, np.bool_)) or not math.isfinite(float(delta)):
+        return 0.0
+    delta_f = float(delta)
+    if delta_hi is not None and (isinstance(delta_hi, (bool, np.bool_)) or not math.isfinite(float(delta_hi))):
+        return 0.0
+
+    m = int(a_arr.size)
+    if m < 2:
+        return 1.0
+    if delta_f <= 0.0:
+        return _safe_spearman(a_arr, b_arr)
+
+    # Jointly rescale extreme magnitudes (> 1e100 or < 1e-100) so downstream differences,
+    # trapezoid prefix sums, and soft-thresholding never overflow or underflow.
+    s_max = max(
+        float(np.max(np.abs(a_arr))),
+        float(np.max(np.abs(b_arr))),
+        float(np.max(np.abs(ref_vec))),
+        delta_f,
+    )
+    if s_max > 1e100 or (0.0 < s_max < 1e-100):
+        a_work = a_arr / s_max
+        b_work = b_arr / s_max
+        ref_work = ref_vec / s_max
+        delta_work = delta_f / s_max
+        delta_hi_work = None if delta_hi is None else (float(delta_hi) / s_max)
+        # If delta is vanishingly small relative to the signal scale (< 1e-300, far below float64 ULP),
+        # noise-band Spearman reduces identically to exact Spearman on the rescaled vectors.
+        if delta_work <= 1e-300:
+            return _safe_spearman(a_work, b_work)
+    else:
+        a_work = a_arr
+        b_work = b_arr
+        ref_work = ref_vec
+        delta_work = delta_f
+        delta_hi_work = None if delta_hi is None else float(delta_hi)
+
+    with np.errstate(over="ignore"):
+        d_hi = (2.0 * delta_work) if delta_hi_work is None else max(delta_hi_work, delta_work * (1.0 + 1e-9))
+    if not math.isfinite(d_hi):
+        d_hi = float(np.finfo(np.float64).max)
+
+    a_hat = _soft_threshold_toward(a_work, _trapezoid_ref_smooth(a_work, ref_work, delta_work, d_hi), delta_work)
+    b_hat = _soft_threshold_toward(b_work, _trapezoid_ref_smooth(b_work, ref_work, delta_work, d_hi), delta_work)
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        ptp_a = float(np.ptp(a_work))
+        ptp_b = float(np.ptp(b_work))
+        ptp_a_hat = float(np.ptp(a_hat))
+        ptp_b_hat = float(np.ptp(b_hat))
+    scale_ab = max(ptp_a if math.isfinite(ptp_a) else 0.0, ptp_b if math.isfinite(ptp_b) else 0.0, delta_work)
+    if ptp_a_hat <= 1e-12 * scale_ab and ptp_b_hat <= 1e-12 * scale_ab:
+        ra = _soft_band_ranks(a_work, delta_work)
+        rb = _soft_band_ranks(b_work, delta_work)
+    else:
+        ra = _soft_band_ranks(a_hat, delta_work)
+        rb = _soft_band_ranks(b_hat, delta_work)
+
+    da = ra - float(np.mean(ra))
+    db = rb - float(np.mean(rb))
+    na = float(np.linalg.norm(da))
+    nb = float(np.linalg.norm(db))
+    if na <= 1e-12 and nb <= 1e-12:
+        return 1.0
+    if na <= 1e-12 or nb <= 1e-12:
+        return 0.0
+    val = float(np.dot(da, db) / (na * nb))
+    if not math.isfinite(val):
+        return 0.0
+    return max(-1.0, min(1.0, val))
 
 
 def verify_stage2_hardware_invariance(
@@ -536,6 +793,7 @@ def verify_stage2_hardware_invariance(
 
     intra_block_max_err = 0.0
     intra_block_max_rel_err = 0.0
+    block_indices: list[np.ndarray] | None = None
     if block_ids is not None:
         if isinstance(block_ids, np.ndarray):
             raw_b = block_ids
@@ -644,8 +902,8 @@ def verify_stage2_hardware_invariance(
                 mean_v = mean_s * v_scale
             return mean_v
 
-        for bi, b_val in enumerate(uniq_blocks):
-            idx = np.flatnonzero(b_arr == b_val)
+        block_indices = [np.flatnonzero(b_arr == b_val) for b_val in uniq_blocks]
+        for bi, idx in enumerate(block_indices):
             for r_i in range(n_rep):
                 vals = raw_orig_arrs[r_i][idx]
                 mean_val = _scaled_mean(vals)
@@ -719,6 +977,15 @@ def verify_stage2_hardware_invariance(
     orig_u_s = orig_u / u_scale
     xf_u_s = xf_u / u_scale
 
+    # Detect coarsened/block-lifted outputs where block_ids was omitted, which inflates
+    # Satterthwaite effective degrees of freedom across replicated block entries.
+    block_ids_missing_warning = False
+    if block_ids is None and n_res >= 4:
+        uniq_counts = [int(np.unique(np.round(orig_u_s[r_i], 12)).size) for r_i in range(n_rep)]
+        max_uniq = max(uniq_counts)
+        if 2 <= max_uniq <= n_res // 2:
+            block_ids_missing_warning = True
+
     mean_orig_s = orig_u_s[0] + np.mean(orig_u_s - orig_u_s[0:1], axis=0)
     mean_orig = np.mean(orig_u, axis=0) if (1e-100 <= u_scale <= 1e100) else (mean_orig_s * u_scale)
     sig_std_s = float(np.std(mean_orig_s))
@@ -759,21 +1026,54 @@ def verify_stage2_hardware_invariance(
 
     v_mod_s = (d0_val * sigma_pool_sq_s + float(n_rep - 1) * v_j_s) / (d0_val + float(n_rep - 1))
     v_eff_s = np.maximum(v_mod_s, v_j_s)
-    df_t = d0_val + float(n_rep - 1)
-    t_crit = float(t_dist.ppf(1.0 - alpha_t_val / (2.0 * float(m_units) * float(n_xf)), df=df_t))
 
-    v_max_s = float(np.max(v_j_s)) if v_j_s.size > 0 else 0.0
-    if v_max_s > 0.0 and math.isfinite(v_max_s):
-        v_rel = v_j_s / v_max_s
-        v_sq_sum = float(np.sum(v_rel**2))
-        m_eff = float((float(np.sum(v_rel)) ** 2) / v_sq_sum) if v_sq_sum > 1e-24 else float(m_units)
+    # For a 2-unit sum-constrained or strictly collinear simplex (e.g. K=2 normalized
+    # probabilities p1 + p2 = 1), the two units carry only 1 independent degree of freedom.
+    is_two_unit_rank1 = False
+    if m_units == 2:
+        unit_ptp = max(float(np.ptp(orig_u_s[:, 0])), float(np.ptp(orig_u_s[:, 1])))
+        sum_ptp = float(np.ptp(orig_u_s[:, 0] + orig_u_s[:, 1]))
+        c0 = orig_u_s[:, 0] - float(np.mean(orig_u_s[:, 0]))
+        c1 = orig_u_s[:, 1] - float(np.mean(orig_u_s[:, 1]))
+        n0 = float(np.linalg.norm(c0))
+        n1 = float(np.linalg.norm(c1))
+        abs_corr = abs(float(np.dot(c0, c1))) / (n0 * n1) if (n0 > 0.0 and n1 > 0.0) else 0.0
+        if unit_ptp > 0.0 and (sum_ptp <= 1e-9 * unit_ptp or abs_corr >= 1.0 - 1e-9):
+            is_two_unit_rank1 = True
+
+    if is_two_unit_rank1:
+        df_t = float(n_rep - 1)
+        df1_eff = 1.0
+        df2_eff = float(n_rep - 1)
     else:
-        m_eff = float(m_units)
-    df1_eff = max(1.0, min(float(m_units), m_eff))
-    df2_eff = max(float(n_rep - 1), min(float(m_units * (n_rep - 1)), m_eff * float(n_rep - 1)))
+        df_t = d0_val + float(n_rep - 1)
+        v_max_s = float(np.max(v_j_s)) if v_j_s.size > 0 else 0.0
+        if v_max_s > 0.0 and math.isfinite(v_max_s):
+            v_rel = v_j_s / v_max_s
+            v_sq_sum = float(np.sum(v_rel**2))
+            m_eff = float((float(np.sum(v_rel)) ** 2) / v_sq_sum) if v_sq_sum > 1e-24 else float(m_units)
+        else:
+            m_eff = float(m_units)
+        df1_eff = max(1.0, min(float(m_units), m_eff))
+        df2_eff = max(float(n_rep - 1), min(float(m_units * (n_rep - 1)), m_eff * float(n_rep - 1)))
+
+    t_crit = float(t_dist.ppf(1.0 - alpha_t_val / (2.0 * float(m_units) * float(n_xf)), df=df_t))
     f_crit = float(f_dist.ppf(1.0 - alpha_f_val / float(n_xf), dfn=df1_eff, dfd=df2_eff))
 
-    rep_rhos = [_safe_spearman(orig_u_s[a], orig_u_s[b]) for a in range(n_rep) for b in range(a + 1, n_rep)]
+    score_t_band = min(4.0, float(t_dist.ppf(0.99, df=max(2.0, df2_eff))))
+    score_delta_tie = score_t_band * math.sqrt(2.0) * sigma_pool_s
+    score_delta_hi = 1.5 * score_delta_tie
+    rep_rhos = [
+        _noise_band_spearman(
+            orig_u_s[a],
+            orig_u_s[b],
+            score_delta_tie,
+            ref=mean_orig_s,
+            delta_hi=score_delta_hi,
+        )
+        for a in range(n_rep)
+        for b in range(a + 1, n_rep)
+    ]
     min_rep_rho = min(rep_rhos) if rep_rhos else 1.0
 
     max_f_ratio = 0.0
@@ -794,7 +1094,16 @@ def verify_stage2_hardware_invariance(
         se_j_s = np.sqrt((1.0 + 1.0 / float(n_rep)) * np.maximum(v_eff_s, tau0_sq_s))
         t_stat_q = float(np.max(np.abs(diff_s) / se_j_s)) if np.all(se_j_s > 0.0) else float("inf")
         max_t_stat = max(max_t_stat, t_stat_q)
-        min_xf_rho = min(min_xf_rho, _safe_spearman(xf_u_s[q_i], mean_orig_s))
+        min_xf_rho = min(
+            min_xf_rho,
+            _noise_band_spearman(
+                xf_u_s[q_i],
+                mean_orig_s,
+                score_delta_tie,
+                ref=mean_orig_s,
+                delta_hi=score_delta_hi,
+            ),
+        )
 
     score_stats_finite = all(
         math.isfinite(x)
@@ -1039,7 +1348,6 @@ def verify_stage2_hardware_invariance(
                         for b in range(a + 1, n_rep)
                     ]
                     rep_rms_abs_s = math.sqrt(float(np.mean(rep_pair_sq_s)) / 2.0) if rep_pair_sq_s else 0.0
-                    # Unified 1e-15 diag/offdiag boundary matching metrics.validate_connectivity_matrix
                     # Unified 1e-15 diag/offdiag boundary: only true float64 machine-rounding off-diagonals (<= 1e-15 * diag)
                     # are exempt from full off-diagonal repeatability/SE(3) enforcement.
                     near_zero_off_vs_diag = bool(
@@ -1098,60 +1406,338 @@ def verify_stage2_hardware_invariance(
                         if cmat_err is not None:
                             cmat_result["error"] = cmat_err
                     else:
-                        rep_frobs: list[float] = []
-                        rep_c_rhos: list[float] = []
-                        for a in range(n_rep):
-                            for b in range(a + 1, n_rep):
-                                rep_frobs.append(float(np.linalg.norm(o_off_s[a] - o_off_s[b]) / norm_mean_s))
-                                rep_c_rhos.append(_safe_spearman(o_off_s[a], o_off_s[b]))
-                        rep_rms_single = math.sqrt(float(np.mean([x * x for x in rep_frobs])) / 2.0)
-                        min_c_rep_rho = min(rep_c_rhos) if rep_c_rhos else 1.0
-                        frob_thresh = max(1e-6, 2.2 * math.sqrt(1.0 + 1.0 / float(n_rep)) * rep_rms_single)
-                        xf_frobs = [float(np.linalg.norm(xm - c_mean_off_s) / norm_mean_s) for xm in x_off_s]
-                        xf_c_rhos = [_safe_spearman(xm, c_mean_off_s) for xm in x_off_s]
-                        all_cmat_finite = (
-                            math.isfinite(rep_rms_single)
-                            and math.isfinite(frob_thresh)
-                            and math.isfinite(max_cmat_abs)
-                            and math.isfinite(rep_diag_rms_r)
-                            and math.isfinite(diag_thresh_r)
-                            and all(math.isfinite(v) for v in xf_frobs)
-                            and all(math.isfinite(v) for v in xf_c_rhos)
-                        )
-                        if not all_cmat_finite:
+                        # When block_ids is provided, verify exact intra-block-pair lifting on
+                        # off-diagonal entries (matching the score intra-block tie check) and
+                        # deduplicate into unique symmetric block pairs before Satterthwaite df
+                        # and noise-band-stabilized Spearman evaluation.
+                        c_intra_block_broken = False
+                        c_intra_block_max_rel_err = 0.0
+                        c_intra_block_tol = 16.0 * float(np.finfo(np.float64).eps)
+                        if block_indices is not None:
+                            c_off_disp = max(float(np.ptp(v)) for v in (*o_off_s, *x_off_s))
+                            c_intra_block_tol = max(1e-6 * c_off_disp, 16.0 * float(np.finfo(np.float64).eps))
+                            all_cmats = (*o_mats, *x_mats)
+                            for bi in range(m_units):
+                                idx_i = block_indices[bi]
+                                if idx_i.size >= 2:
+                                    sub_eye_off = ~np.eye(int(idx_i.size), dtype=bool)
+                                    for cm in all_cmats:
+                                        sub_ii = cm[np.ix_(idx_i, idx_i)][sub_eye_off] / c_scale_off
+                                        rel_ptp_ii = float(np.ptp(sub_ii))
+                                        if not math.isfinite(rel_ptp_ii):
+                                            c_intra_block_max_rel_err = float("inf")
+                                            break
+                                        c_intra_block_max_rel_err = max(c_intra_block_max_rel_err, rel_ptp_ii)
+                                for bj in range(bi + 1, m_units):
+                                    idx_j = block_indices[bj]
+                                    for cm in all_cmats:
+                                        sub_ij = cm[np.ix_(idx_i, idx_j)] / c_scale_off
+                                        sub_ji = cm[np.ix_(idx_j, idx_i)] / c_scale_off
+                                        rel_ptp_ij = float(np.ptp(sub_ij))
+                                        rel_ptp_ji = float(np.ptp(sub_ji))
+                                        if not (math.isfinite(rel_ptp_ij) and math.isfinite(rel_ptp_ji)):
+                                            c_intra_block_max_rel_err = float("inf")
+                                            break
+                                        c_intra_block_max_rel_err = max(
+                                            c_intra_block_max_rel_err, rel_ptp_ij, rel_ptp_ji
+                                        )
+                                if not math.isfinite(c_intra_block_max_rel_err):
+                                    break
+                            if (not math.isfinite(c_intra_block_max_rel_err)) or (
+                                c_intra_block_max_rel_err > c_intra_block_tol
+                            ):
+                                c_intra_block_broken = True
+
+                        if c_intra_block_broken:
                             cmat_passed = False
                             cmat_result = {
                                 "passed": False,
-                                "reason": "nonfinite_cmat",
-                                "max_abs_cmat_drift": None,
-                                "error": "Non-finite Stage-2 connectivity_matrix summary metrics.",
+                                "reason": (
+                                    "nonfinite_cmat"
+                                    if not math.isfinite(c_intra_block_max_rel_err)
+                                    else "cmat_intra_block_tie_broken"
+                                ),
+                                "cmat_intra_block_max_rel_err": (
+                                    float(c_intra_block_max_rel_err)
+                                    if math.isfinite(c_intra_block_max_rel_err)
+                                    else None
+                                ),
+                                "max_abs_cmat_drift": (round(max_cmat_abs, 6) if math.isfinite(max_cmat_abs) else None),
+                                "error": (
+                                    "Stage-2 connectivity_matrix intra-block-pair lifting tie broken "
+                                    f"(max_rel_err={c_intra_block_max_rel_err:.3e} > tol={c_intra_block_tol:.3e})."
+                                ),
                             }
                         else:
-                            max_xf_frob = max(xf_frobs)
-                            min_xf_c_rho = min(xf_c_rhos)
-                            cmat_passed = bool(
-                                (rep_rms_single <= max_rel_frob_rep_val)
-                                and (max_xf_frob <= frob_thresh)
-                                and (min_xf_c_rho >= min_c_rep_rho - max_rank_drop_val)
-                                and diag_passed
-                            )
-                            cmat_result = {
-                                "passed": cmat_passed,
-                                "rep_rms_rel_frob": round(rep_rms_single, 6),
-                                "frob_thresh": round(frob_thresh, 6),
-                                "max_xf_rel_frob": round(max_xf_frob, 6),
-                                "min_rep_rho": round(min_c_rep_rho, 4),
-                                "min_xf_rho": round(min_xf_c_rho, 4),
-                                "max_abs_cmat_drift": round(max_cmat_abs, 6),
-                            }
-                            if not diag_passed:
-                                if diag_reason is not None:
-                                    cmat_result["reason"] = diag_reason
-                                cmat_result["error"] = (
-                                    diag_err
-                                    or "Stage-2 connectivity_matrix diagonal invariance failed "
-                                    f"(xf_diag_max={xf_diag_max:.3e} > diag_thresh={diag_thresh:.3e})."
+                            if block_indices is not None:
+                                n_inter_pairs = m_units * (m_units - 1) // 2
+                                o_inter = np.empty((n_rep, n_inter_pairs), dtype=np.float64)
+                                x_inter = np.empty((n_xf, n_inter_pairs), dtype=np.float64)
+                                w_inter = np.empty(n_inter_pairs, dtype=np.float64)
+                                p_idx = 0
+                                for bi in range(m_units):
+                                    idx_i = block_indices[bi]
+                                    for bj in range(bi + 1, m_units):
+                                        idx_j = block_indices[bj]
+                                        w_inter[p_idx] = float(2 * idx_i.size * idx_j.size)
+                                        for r_i in range(n_rep):
+                                            o_inter[r_i, p_idx] = 0.5 * (
+                                                float(np.mean(o_mats[r_i][np.ix_(idx_i, idx_j)] / c_scale_off))
+                                                + float(np.mean(o_mats[r_i][np.ix_(idx_j, idx_i)] / c_scale_off))
+                                            )
+                                        for q_i in range(n_xf):
+                                            x_inter[q_i, p_idx] = 0.5 * (
+                                                float(np.mean(x_mats[q_i][np.ix_(idx_i, idx_j)] / c_scale_off))
+                                                + float(np.mean(x_mats[q_i][np.ix_(idx_j, idx_i)] / c_scale_off))
+                                            )
+                                        p_idx += 1
+
+                                # Include active intra-block off-diagonal units (|B_i| >= 2) alongside
+                                # inter-block pairs whenever any repeat or transformed matrix carries
+                                # non-zero intra-block off-diagonal signal (> 1e-12 relative) or when
+                                # no inter-block pairs exist (K = 1).
+                                intra_blocks = [idx_i for idx_i in block_indices if idx_i.size >= 2]
+                                o_intra = np.empty((n_rep, len(intra_blocks)), dtype=np.float64)
+                                x_intra = np.empty((n_xf, len(intra_blocks)), dtype=np.float64)
+                                w_intra = np.empty(len(intra_blocks), dtype=np.float64)
+                                intra_active = False
+                                for k_i, idx_i in enumerate(intra_blocks):
+                                    sub_eye_off = ~np.eye(int(idx_i.size), dtype=bool)
+                                    w_intra[k_i] = float(idx_i.size * (idx_i.size - 1))
+                                    for r_i in range(n_rep):
+                                        val_r = float(
+                                            np.mean(o_mats[r_i][np.ix_(idx_i, idx_i)][sub_eye_off] / c_scale_off)
+                                        )
+                                        o_intra[r_i, k_i] = val_r
+                                        if abs(val_r) > 1e-12:
+                                            intra_active = True
+                                    for q_i in range(n_xf):
+                                        val_q = float(
+                                            np.mean(x_mats[q_i][np.ix_(idx_i, idx_i)][sub_eye_off] / c_scale_off)
+                                        )
+                                        x_intra[q_i, k_i] = val_q
+                                        if abs(val_q) > 1e-12:
+                                            intra_active = True
+
+                                if n_inter_pairs == 0 and intra_blocks:
+                                    o_pairs, x_pairs, w_pairs = o_intra, x_intra, w_intra
+                                elif intra_active and intra_blocks:
+                                    o_pairs = np.hstack([o_inter, o_intra])
+                                    x_pairs = np.hstack([x_inter, x_intra])
+                                    w_pairs = np.concatenate([w_inter, w_intra])
+                                else:
+                                    o_pairs, x_pairs, w_pairs = o_inter, x_inter, w_inter
+                            else:
+                                triu_r, triu_c = np.triu_indices(n_dim, k=1)
+                                o_pairs = np.vstack(
+                                    [0.5 * (m[triu_r, triu_c] + m[triu_c, triu_r]) / c_scale_off for m in o_mats]
                                 )
+                                x_pairs = np.vstack(
+                                    [0.5 * (m[triu_r, triu_c] + m[triu_c, triu_r]) / c_scale_off for m in x_mats]
+                                )
+                                w_pairs = np.ones(int(triu_r.size), dtype=np.float64)
+
+                            n_c_pairs = max(1, int(o_pairs.shape[1]))
+                            v_p_s = (
+                                np.var(o_pairs, axis=0, ddof=1)
+                                if o_pairs.shape[1] > 0
+                                else np.zeros(1, dtype=np.float64)
+                            )
+                            wv_p_s = (w_pairs * v_p_s) if o_pairs.shape[1] > 0 else np.zeros(1, dtype=np.float64)
+                            wv_max_s = float(np.max(wv_p_s)) if wv_p_s.size > 0 else 0.0
+                            if wv_max_s > 0.0 and math.isfinite(wv_max_s):
+                                wv_rel = wv_p_s / wv_max_s
+                                wv_sq_sum = float(np.sum(wv_rel**2))
+                                c_m_eff = (
+                                    float((float(np.sum(wv_rel)) ** 2) / wv_sq_sum)
+                                    if wv_sq_sum > 1e-24
+                                    else float(n_c_pairs)
+                                )
+                            else:
+                                c_m_eff = float(n_c_pairs)
+                            c_df1_eff = max(1.0, min(float(n_c_pairs), c_m_eff))
+                            c_df2_eff = max(
+                                float(n_rep - 1),
+                                min(float(n_c_pairs * (n_rep - 1)), c_m_eff * float(n_rep - 1)),
+                            )
+                            c_f_crit = float(f_dist.ppf(1.0 - alpha_f_val / float(n_xf), dfn=c_df1_eff, dfd=c_df2_eff))
+                            c_f_mult = (
+                                min(math.sqrt(c_f_crit), 100.0)
+                                if (math.isfinite(c_f_crit) and c_f_crit > 0.0)
+                                else float("inf")
+                            )
+
+                            # Scale-safe antisymmetric ceiling (eta_sym <= 0.05) and antisymmetric
+                            # SE(3) drift gate so antisymmetric block-pair corruptions cannot hide
+                            # behind pair symmetrization or widened Satterthwaite Frobenius bounds.
+                            o_off_mats = [np.where(off, m, 0.0) / c_scale_off for m in o_mats]
+                            x_off_mats = [np.where(off, m, 0.0) / c_scale_off for m in x_mats]
+                            a_o_mats = [0.5 * (ms - ms.T) for ms in o_off_mats]
+                            a_x_mats = [0.5 * (ms - ms.T) for ms in x_off_mats]
+                            eta_syms: list[float] = []
+                            for ms, am in zip((*o_off_mats, *x_off_mats), (*a_o_mats, *a_x_mats), strict=True):
+                                ms_norm = float(np.linalg.norm(ms))
+                                eta_syms.append((2.0 * float(np.linalg.norm(am)) / ms_norm) if ms_norm > 0.0 else 0.0)
+                            max_eta_sym = max(eta_syms) if eta_syms else 0.0
+                            a_mean = np.mean(a_o_mats, axis=0)
+                            rep_asym_pairs = [
+                                float(np.linalg.norm(a_o_mats[a] - a_o_mats[b]) / norm_mean_s)
+                                for a in range(n_rep)
+                                for b in range(a + 1, n_rep)
+                            ]
+                            rep_asym_rms = (
+                                math.sqrt(float(np.mean([v * v for v in rep_asym_pairs])) / 2.0)
+                                if rep_asym_pairs
+                                else 0.0
+                            )
+                            max_xf_asym = (
+                                max(float(np.linalg.norm(ax - a_mean) / norm_mean_s) for ax in a_x_mats)
+                                if a_x_mats
+                                else 0.0
+                            )
+                            asym_thresh = max(1e-6, c_f_mult * math.sqrt(1.0 + 1.0 / float(n_rep)) * rep_asym_rms)
+                            cmat_sym_ok = bool(
+                                math.isfinite(max_eta_sym)
+                                and math.isfinite(rep_asym_rms)
+                                and math.isfinite(max_xf_asym)
+                                and math.isfinite(asym_thresh)
+                                and (max_eta_sym <= 0.05)
+                                and (max_xf_asym <= asym_thresh)
+                            )
+
+                            # Smyth (2004) Empirical-Bayes per-unit max-t guard on deduplicated
+                            # connectivity pairs so localized single-pair or intra-block bias fails
+                            # closed even when global Frobenius energy is diluted across many pairs.
+                            c_mean_pairs = np.mean(o_pairs, axis=0) if o_pairs.shape[1] > 0 else np.empty(0)
+                            c_sigma_pool_sq = float(np.mean(v_p_s)) if v_p_s.size > 0 else 0.0
+                            c_sigma_pool = math.sqrt(max(c_sigma_pool_sq, 0.0))
+                            c_sig_scale = (
+                                max(float(np.std(c_mean_pairs)), float(np.max(np.abs(c_mean_pairs))))
+                                if c_mean_pairs.size > 0
+                                else 1.0
+                            )
+                            c_tau0_s = max(1e-6 * c_sig_scale, 2.0 * c_sig_scale / float(shots_int))
+                            c_tau0_sq_s = c_tau0_s * c_tau0_s
+                            c_v_mod_s = (d0_val * c_sigma_pool_sq + float(n_rep - 1) * v_p_s) / (
+                                d0_val + float(n_rep - 1)
+                            )
+                            c_v_eff_s = np.maximum(c_v_mod_s, v_p_s)
+                            c_df_t = float(n_rep - 1) if n_c_pairs == 1 else (d0_val + float(n_rep - 1))
+                            c_t_crit = float(
+                                t_dist.ppf(1.0 - alpha_t_val / (2.0 * float(n_c_pairs) * float(n_xf)), df=c_df_t)
+                            )
+                            c_se_j_s = np.sqrt((1.0 + 1.0 / float(n_rep)) * np.maximum(c_v_eff_s, c_tau0_sq_s))
+                            max_c_t_stat = 0.0
+                            if o_pairs.shape[1] > 0:
+                                for q_i in range(n_xf):
+                                    c_diff_q = x_pairs[q_i] - c_mean_pairs
+                                    c_t_q = (
+                                        float(np.max(np.abs(c_diff_q) / c_se_j_s))
+                                        if np.all(c_se_j_s > 0.0)
+                                        else float("inf")
+                                    )
+                                    max_c_t_stat = max(max_c_t_stat, c_t_q)
+
+                            c_t_band = min(4.0, float(t_dist.ppf(0.99, df=max(2.0, c_df2_eff))))
+                            c_delta_tie = c_t_band * math.sqrt(2.0) * c_sigma_pool
+                            c_delta_hi = 1.5 * c_delta_tie
+
+                            rep_frobs: list[float] = []
+                            rep_c_rhos: list[float] = []
+                            for a in range(n_rep):
+                                for b in range(a + 1, n_rep):
+                                    rep_frobs.append(float(np.linalg.norm(o_off_s[a] - o_off_s[b]) / norm_mean_s))
+                                    rep_c_rhos.append(
+                                        _noise_band_spearman(
+                                            o_pairs[a],
+                                            o_pairs[b],
+                                            c_delta_tie,
+                                            ref=c_mean_pairs,
+                                            delta_hi=c_delta_hi,
+                                        )
+                                    )
+                            rep_rms_single = math.sqrt(float(np.mean([x * x for x in rep_frobs])) / 2.0)
+                            min_c_rep_rho = min(rep_c_rhos) if rep_c_rhos else 1.0
+                            frob_thresh = max(1e-6, c_f_mult * math.sqrt(1.0 + 1.0 / float(n_rep)) * rep_rms_single)
+                            xf_frobs = [float(np.linalg.norm(xm - c_mean_off_s) / norm_mean_s) for xm in x_off_s]
+                            xf_c_rhos = [
+                                _noise_band_spearman(
+                                    x_pairs[q_i],
+                                    c_mean_pairs,
+                                    c_delta_tie,
+                                    ref=c_mean_pairs,
+                                    delta_hi=c_delta_hi,
+                                )
+                                for q_i in range(n_xf)
+                            ]
+                            all_cmat_finite = (
+                                math.isfinite(rep_rms_single)
+                                and math.isfinite(c_f_mult)
+                                and math.isfinite(frob_thresh)
+                                and math.isfinite(max_c_t_stat)
+                                and math.isfinite(c_t_crit)
+                                and math.isfinite(max_eta_sym)
+                                and math.isfinite(rep_asym_rms)
+                                and math.isfinite(max_xf_asym)
+                                and math.isfinite(asym_thresh)
+                                and math.isfinite(max_cmat_abs)
+                                and math.isfinite(rep_diag_rms_r)
+                                and math.isfinite(diag_thresh_r)
+                                and all(math.isfinite(v) for v in xf_frobs)
+                                and all(math.isfinite(v) for v in xf_c_rhos)
+                            )
+                            if not all_cmat_finite:
+                                cmat_passed = False
+                                cmat_result = {
+                                    "passed": False,
+                                    "reason": "nonfinite_cmat",
+                                    "max_abs_cmat_drift": None,
+                                    "error": "Non-finite Stage-2 connectivity_matrix summary metrics.",
+                                }
+                            else:
+                                max_xf_frob = max(xf_frobs)
+                                min_xf_c_rho = min(xf_c_rhos)
+                                cmat_passed = bool(
+                                    (rep_rms_single <= max_rel_frob_rep_val)
+                                    and (max_xf_frob <= frob_thresh)
+                                    and (max_c_t_stat <= c_t_crit)
+                                    and (min_xf_c_rho >= min_c_rep_rho - max_rank_drop_val)
+                                    and cmat_sym_ok
+                                    and diag_passed
+                                )
+                                cmat_result = {
+                                    "passed": cmat_passed,
+                                    "rep_rms_rel_frob": round(rep_rms_single, 6),
+                                    "frob_thresh": round(frob_thresh, 6),
+                                    "max_xf_rel_frob": round(max_xf_frob, 6),
+                                    "max_t_stat": round(max_c_t_stat, 4),
+                                    "t_crit": round(c_t_crit, 4),
+                                    "min_rep_rho": round(min_c_rep_rho, 4),
+                                    "min_xf_rho": round(min_xf_c_rho, 4),
+                                    "max_eta_sym": round(max_eta_sym, 6),
+                                    "max_xf_asym_rel_frob": round(max_xf_asym, 6),
+                                    "asym_thresh": round(asym_thresh, 6),
+                                    "max_abs_cmat_drift": round(max_cmat_abs, 6),
+                                    "cmat_n_unique_pairs": int(n_c_pairs),
+                                    "cmat_df1_eff": round(c_df1_eff, 4),
+                                    "cmat_df2_eff": round(c_df2_eff, 4),
+                                    "cmat_f_mult": round(c_f_mult, 4),
+                                }
+                                if not cmat_sym_ok:
+                                    cmat_result["reason"] = "cmat_symmetry_broken"
+                                    cmat_result["error"] = (
+                                        "Stage-2 connectivity_matrix symmetry check failed "
+                                        f"(max_eta_sym={max_eta_sym:.4f} <= 0.05, "
+                                        f"max_xf_asym={max_xf_asym:.3e} <= {asym_thresh:.3e})."
+                                    )
+                                elif not diag_passed:
+                                    if diag_reason is not None:
+                                        cmat_result["reason"] = diag_reason
+                                    cmat_result["error"] = (
+                                        diag_err
+                                        or "Stage-2 connectivity_matrix diagonal invariance failed "
+                                        f"(xf_diag_max={xf_diag_max:.3e} > diag_thresh={diag_thresh:.3e})."
+                                    )
 
     passed = bool(score_passed and cmat_passed)
     err: str | None = None
@@ -1187,6 +1773,7 @@ def verify_stage2_hardware_invariance(
         "min_xf_rho": _safe_round(min_xf_rho, 4),
         "min_rep_rho": _safe_round(min_rep_rho, 4),
         "max_abs_score_drift": float(max_abs_drift) if math.isfinite(max_abs_drift) else None,
+        "block_ids_missing_warning": bool(block_ids_missing_warning),
         "cmat_stage2": cmat_result,
         "error": err,
     }
@@ -1200,28 +1787,36 @@ def run_se3_permutation_invariance_check(
     orig_scores: np.ndarray,
     *,
     orig_cmat: Any = _CMAT_UNSET,
-    orig_block_assignments: np.ndarray | None = None,
+    orig_block_assignments: Any = _BLOCKS_UNSET,
     seed: int,
     n_rotations: int = 2,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     stall_timeout_sec: float = DEFAULT_STALL_TIMEOUT_SEC,
 ) -> dict[str, Any]:
-    """Verify SE(3) + permutation invariance on BOTH scores and ``connectivity_matrix``.
+    """Verify SE(3) + permutation invariance on scores, ``connectivity_matrix``, and ``block_assignments``.
 
-    - ``strict_deterministic`` (default): requires ``max_abs_score_drift <= 1e-6`` AND
-      simultaneous row/column matrix drift ``max|P^T C_xf P - C_orig| <= 1e-6``.
+    - ``strict_deterministic`` (default): requires ``max_abs_score_drift <= 1e-6``,
+      simultaneous row/column matrix drift ``max|P^T C_xf P - C_orig| <= 1e-6``, and
+      exact partition bijection on optional ``block_assignments``.
     - ``hardware_two_stage`` (stochastic quantum hardware/simulators only):
       Stage 1 checks deterministic ``PreMeasurementArtifact`` invariance to ``<= 1e-6``;
       Stage 2 runs R=3 same-frame repeats vs Q transformed frames through
-      ``verify_stage2_hardware_invariance``.
+      ``verify_stage2_hardware_invariance`` and enforces ``block_assignments`` partition
+      bijection across all repeats and transformed frames.
     """
     meta = SolverMetadata.model_validate(solver.metadata)
     effective_ortho = list(entry.orthosteric_residues) if meta.uses_orthosteric_seed else []
     n_rot = max(1, int(n_rotations))
 
-    # Resolve orig_cmat if omitted by a legacy direct caller
+    # Resolve orig_cmat and orig_block_assignments if omitted by a legacy direct caller
     resolved_orig_cmat: np.ndarray | None = None if orig_cmat is _CMAT_UNSET else orig_cmat
     cmat_presence_strict = orig_cmat is not _CMAT_UNSET
+    resolved_orig_blocks: np.ndarray | None = (
+        None
+        if (orig_block_assignments is _BLOCKS_UNSET or orig_block_assignments is None)
+        else np.asarray(orig_block_assignments, dtype=np.int64)
+    )
+    blocks_presence_strict = orig_block_assignments is not _BLOCKS_UNSET
 
     if meta.invariance_mode == "hardware_two_stage":
         shots = _extract_shots_from_provenance(meta.hardware_provenance)
@@ -1257,11 +1852,10 @@ def run_se3_permutation_invariance_check(
             orig_art = solver.build_premeasurement_artifact(structure, graph, list(effective_ortho), seed=seed)
             stage1_checks: list[dict[str, Any]] = []
             orig_repeats: list[np.ndarray] = [np.asarray(orig_scores, dtype=np.float64)]
-            block_ids = orig_block_assignments
 
-            # If a direct caller omitted orig_cmat (_CMAT_UNSET), fetch baseline cmat once
-            # so Stage-2 orig_cmats always matches len(orig_repeats) == 3 and never skips cmat checks.
-            if not cmat_presence_strict:
+            # If a direct caller omitted orig_cmat or orig_block_assignments, fetch baseline once
+            # so Stage-2 orig_cmats and block partition checks strictly align with R=3 repeats.
+            if not cmat_presence_strict or not blocks_presence_strict:
                 base_out_ref = run_solver_with_watchdog(
                     solver,
                     structure,
@@ -1272,11 +1866,14 @@ def run_se3_permutation_invariance_check(
                     stall_timeout_sec=stall_timeout_sec,
                 )
                 base_val = SolverOutput.model_validate(base_out_ref)
-                _, resolved_orig_cmat = align_solver_output(structure, base_val)
-                if block_ids is None:
-                    block_ids = align_block_assignments(structure, base_val)
-                cmat_presence_strict = True
+                if not cmat_presence_strict:
+                    _, resolved_orig_cmat = align_solver_output(structure, base_val)
+                    cmat_presence_strict = True
+                if not blocks_presence_strict:
+                    resolved_orig_blocks = align_block_assignments(structure, base_val)
+                    blocks_presence_strict = True
 
+            block_ids = resolved_orig_blocks
             orig_cmats: list[np.ndarray] | None = (
                 [np.asarray(resolved_orig_cmat, dtype=np.float64)] if resolved_orig_cmat is not None else None
             )
@@ -1294,26 +1891,50 @@ def run_se3_permutation_invariance_check(
                 )
                 rep_val = SolverOutput.model_validate(rep_out)
                 rep_sc, rep_cm = align_solver_output(structure, rep_val)
-                if block_ids is None:
-                    block_ids = align_block_assignments(structure, rep_val)
+                rep_blocks = align_block_assignments(structure, rep_val)
+                if (block_ids is None) != (rep_blocks is None):
+                    return {
+                        "target_id": entry.target_id,
+                        "n_chains": len(structure.chains),
+                        "n_rotations": n_rot,
+                        "invariance_mode": "hardware_two_stage",
+                        "max_abs_score_drift": None,
+                        "max_abs_cmat_drift": None,
+                        "cmat_checked": bool(orig_cmats is not None),
+                        "passed": False,
+                        "error": "Inconsistent block_assignments presence across Stage-2 repeats.",
+                    }
+                if (
+                    block_ids is not None
+                    and rep_blocks is not None
+                    and not _block_partitions_bijective(block_ids, rep_blocks)
+                ):
+                    return {
+                        "target_id": entry.target_id,
+                        "n_chains": len(structure.chains),
+                        "n_rotations": n_rot,
+                        "invariance_mode": "hardware_two_stage",
+                        "max_abs_score_drift": None,
+                        "max_abs_cmat_drift": None,
+                        "cmat_checked": bool(orig_cmats is not None),
+                        "passed": False,
+                        "error": "Non-bijective block_assignments partition across Stage-2 repeats.",
+                    }
                 orig_repeats.append(rep_sc)
                 if rep_cm is not None:
                     if orig_cmats is None:
-                        if cmat_presence_strict:
-                            return {
-                                "target_id": entry.target_id,
-                                "n_chains": len(structure.chains),
-                                "n_rotations": n_rot,
-                                "invariance_mode": "hardware_two_stage",
-                                "max_abs_score_drift": None,
-                                "max_abs_cmat_drift": None,
-                                "cmat_checked": True,
-                                "passed": False,
-                                "error": "Inconsistent connectivity_matrix presence across Stage-2 repeats.",
-                            }
-                        orig_cmats = [rep_cm]
-                    else:
-                        orig_cmats.append(rep_cm)
+                        return {
+                            "target_id": entry.target_id,
+                            "n_chains": len(structure.chains),
+                            "n_rotations": n_rot,
+                            "invariance_mode": "hardware_two_stage",
+                            "max_abs_score_drift": None,
+                            "max_abs_cmat_drift": None,
+                            "cmat_checked": True,
+                            "passed": False,
+                            "error": "Inconsistent connectivity_matrix presence across Stage-2 repeats.",
+                        }
+                    orig_cmats.append(rep_cm)
                 elif orig_cmats is not None:
                     return {
                         "target_id": entry.target_id,
@@ -1347,6 +1968,35 @@ def run_se3_permutation_invariance_check(
                 )
                 xf_val = SolverOutput.model_validate(xf_out)
                 xf_sc, xf_cm = align_solver_output(new_struct, xf_val)
+                xf_blocks = align_block_assignments(new_struct, xf_val)
+                if (block_ids is None) != (xf_blocks is None):
+                    return {
+                        "target_id": entry.target_id,
+                        "n_chains": len(structure.chains),
+                        "n_rotations": n_rot,
+                        "invariance_mode": "hardware_two_stage",
+                        "max_abs_score_drift": None,
+                        "max_abs_cmat_drift": None,
+                        "cmat_checked": bool(orig_cmats is not None),
+                        "passed": False,
+                        "error": "Inconsistent block_assignments presence on transformed Stage-2 frame.",
+                    }
+                if (
+                    block_ids is not None
+                    and xf_blocks is not None
+                    and not _block_partitions_bijective(block_ids, xf_blocks[inv_perm])
+                ):
+                    return {
+                        "target_id": entry.target_id,
+                        "n_chains": len(structure.chains),
+                        "n_rotations": n_rot,
+                        "invariance_mode": "hardware_two_stage",
+                        "max_abs_score_drift": None,
+                        "max_abs_cmat_drift": None,
+                        "cmat_checked": bool(orig_cmats is not None),
+                        "passed": False,
+                        "error": "Non-bijective block_assignments partition across SE(3)+permuted Stage-2 frames.",
+                    }
                 xform_runs.append(xf_sc[inv_perm])
                 if xform_cmats is not None:
                     if xf_cm is None:
@@ -1422,6 +2072,39 @@ def run_se3_permutation_invariance_check(
             }
 
     # Strict deterministic invariance (all classical, ML/DL, hybrid, and deterministic quantum solvers)
+    # If a direct caller omitted orig_cmat or orig_block_assignments, resolve baseline once upfront
+    # so both drop-to-None and appear-from-None presence mismatches on transformed frames fail closed.
+    if not cmat_presence_strict or not blocks_presence_strict:
+        try:
+            base_out_ref = run_solver_with_watchdog(
+                solver,
+                structure,
+                graph,
+                list(effective_ortho),
+                seed=seed,
+                timeout_sec=timeout_sec,
+                stall_timeout_sec=stall_timeout_sec,
+            )
+            base_val_det = SolverOutput.model_validate(base_out_ref)
+            if not cmat_presence_strict:
+                _, resolved_orig_cmat = align_solver_output(structure, base_val_det)
+                cmat_presence_strict = True
+            if not blocks_presence_strict:
+                resolved_orig_blocks = align_block_assignments(structure, base_val_det)
+                blocks_presence_strict = True
+        except Exception as exc:
+            return {
+                "target_id": entry.target_id,
+                "n_chains": len(structure.chains),
+                "n_rotations": n_rot,
+                "invariance_mode": "strict_deterministic",
+                "max_abs_score_drift": None,
+                "max_abs_cmat_drift": None,
+                "cmat_checked": bool(resolved_orig_cmat is not None),
+                "passed": False,
+                "error": str(exc),
+            }
+
     max_drift = 0.0
     max_cmat_drift: float | None = 0.0 if resolved_orig_cmat is not None else None
     cmat_checked = resolved_orig_cmat is not None
@@ -1440,6 +2123,7 @@ def run_se3_permutation_invariance_check(
             )
             validated = SolverOutput.model_validate(out)
             xform_scores_in_new_order, xform_cmat_in_new_order = align_solver_output(new_struct, validated)
+            xform_blocks_in_new_order = align_block_assignments(new_struct, validated)
             xform_scores_orig_order = xform_scores_in_new_order[inv_perm]
             with np.errstate(over="ignore", invalid="ignore"):
                 drift = float(np.max(np.abs(xform_scores_orig_order - orig_scores)))
@@ -1457,23 +2141,34 @@ def run_se3_permutation_invariance_check(
                 }
             max_drift = max(max_drift, drift)
 
-            # Simultaneously check N x N connectivity_matrix SE(3)+permutation invariance.
-            if not cmat_presence_strict and resolved_orig_cmat is None and xform_cmat_in_new_order is not None:
-                # Legacy caller omitted orig_cmat; fetch baseline cmat once to close blind spot.
-                base_out_ref = run_solver_with_watchdog(
-                    solver,
-                    structure,
-                    graph,
-                    list(effective_ortho),
-                    seed=seed,
-                    timeout_sec=timeout_sec,
-                    stall_timeout_sec=stall_timeout_sec,
-                )
-                _, resolved_orig_cmat = align_solver_output(structure, SolverOutput.model_validate(base_out_ref))
-                cmat_presence_strict = True
-                if resolved_orig_cmat is not None:
-                    max_cmat_drift = 0.0
-                    cmat_checked = True
+            if (resolved_orig_blocks is None) != (xform_blocks_in_new_order is None):
+                return {
+                    "target_id": entry.target_id,
+                    "n_chains": len(structure.chains),
+                    "n_rotations": n_rot,
+                    "invariance_mode": "strict_deterministic",
+                    "max_abs_score_drift": max_drift,
+                    "max_abs_cmat_drift": max_cmat_drift,
+                    "cmat_checked": cmat_checked,
+                    "passed": False,
+                    "error": "block_assignments presence mismatch across SE(3)+permuted frames.",
+                }
+            if (
+                resolved_orig_blocks is not None
+                and xform_blocks_in_new_order is not None
+                and not _block_partitions_bijective(resolved_orig_blocks, xform_blocks_in_new_order[inv_perm])
+            ):
+                return {
+                    "target_id": entry.target_id,
+                    "n_chains": len(structure.chains),
+                    "n_rotations": n_rot,
+                    "invariance_mode": "strict_deterministic",
+                    "max_abs_score_drift": max_drift,
+                    "max_abs_cmat_drift": max_cmat_drift,
+                    "cmat_checked": cmat_checked,
+                    "passed": False,
+                    "error": "Non-bijective block_assignments partition across SE(3)+permuted frames.",
+                }
 
             if (resolved_orig_cmat is None) != (xform_cmat_in_new_order is None):
                 return {

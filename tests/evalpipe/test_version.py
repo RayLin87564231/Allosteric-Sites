@@ -18,10 +18,11 @@ def test_version_constants_are_consistent_and_well_formed() -> None:
     assert major_minor_re.match(_version.DATASET_VERSION)
     assert semver_re.match(_version.DISTILLED_SCHEMA_VERSION)
 
-    assert _version.HARNESS_VERSION == "0.6.0"
+    assert _version.HARNESS_VERSION == "0.6.1"
     assert _version.PROTOCOL_VERSION == "3.5"
     assert _version.DATASET_VERSION == "1.3"
     assert _version.DISTILLED_SCHEMA_VERSION == "4.0.0"
+    assert {"0.6.0", "0.6.1"} <= _version.COMPATIBLE_RAW_HARNESS_VERSIONS
 
 
 def test_top_level_package_reexports_version_constants() -> None:
@@ -30,3 +31,4 @@ def test_top_level_package_reexports_version_constants() -> None:
     assert evalpipe.PROTOCOL_VERSION == _version.PROTOCOL_VERSION
     assert evalpipe.DATASET_VERSION == _version.DATASET_VERSION
     assert evalpipe.DISTILLED_SCHEMA_VERSION == _version.DISTILLED_SCHEMA_VERSION
+    assert evalpipe.COMPATIBLE_RAW_HARNESS_VERSIONS == _version.COMPATIBLE_RAW_HARNESS_VERSIONS

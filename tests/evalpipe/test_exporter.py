@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+import evalpipe.exporter as exporter_mod
 from evalpipe.contract import (
     SolverMetadata,
     SolverOutput,
@@ -1646,11 +1647,90 @@ def test_offline_degenerate_probe_target_fails_invariance(tmp_path: Path) -> Non
 
 def test_offline_all_degenerate_and_degen_plus_missing_fail_closed(
     tmp_path: Path,
-    write_mini_benchmark_workspace: Any,
 ) -> None:
     """Offline evaluate_predictions_file fails closed on all-degenerate and degen+missing runs matching live parity."""
-    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "all_degen")
-    m_sha = compute_sha256(ws / "data" / "benchmarks" / "tier1_dev.json")
+    ws = tmp_path / "all_degen_2target"
+    (ws / "data" / "structures").mkdir(parents=True)
+    (ws / "data" / "benchmarks").mkdir(parents=True)
+
+    def _write_cif(path: Path, pdb_id: str, shift: float) -> None:
+        lines = [
+            f"data_{pdb_id}",
+            "_exptl.method 'X-RAY DIFFRACTION'",
+            "_refine.ls_d_res_high 1.8",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.id",
+            "_atom_site.type_symbol",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_alt_id",
+            "_atom_site.label_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.pdbx_PDB_ins_code",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.occupancy",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.pdbx_PDB_model_num",
+        ]
+        aid = 1
+        for i in range(20):
+            x = 3.8 * i + shift
+            y = 3.0 * math.sin(i * 0.7)
+            z = 3.0 * math.cos(i * 0.7)
+            lines.append(f"ATOM {aid} C CA . ALA A {i + 1} ? {x:.3f} {y:.3f} {z:.3f} 1.00 15.00 1")
+            aid += 1
+            lines.append(f"ATOM {aid} C CB . ALA A {i + 1} ? {x:.3f} {y + 1.5:.3f} {z:.3f} 1.00 15.00 1")
+            aid += 1
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _write_cif(ws / "data" / "structures" / "d1.cif", "D1AA", 0.0)
+    _write_cif(ws / "data" / "structures" / "d2.cif", "D2BB", 5.0)
+    manifest = TierManifest(
+        tier="tier1_dev",
+        created_utc="2026-01-01T00:00:00Z",
+        n_entries=2,
+        entries=[
+            BenchmarkEntry(
+                target_id="d1",
+                tier="tier1_dev",
+                stratum="preformed",
+                archetype="compact_globular",
+                uniprot_id="P1",
+                apo_pdb="D1AA",
+                apo_chains=["A"],
+                apo_cif_path="data/structures/d1.cif",
+                apo_resolution_A=1.8,
+                orthosteric_residues=["A:1", "A:2"],
+                allosteric_residues=["A:17", "A:18", "A:19"],
+                n_residues_apo=20,
+            ),
+            BenchmarkEntry(
+                target_id="d2",
+                tier="tier1_dev",
+                stratum="preformed",
+                archetype="compact_globular",
+                uniprot_id="P2",
+                apo_pdb="D2BB",
+                apo_chains=["A"],
+                apo_cif_path="data/structures/d2.cif",
+                apo_resolution_A=1.8,
+                orthosteric_residues=["A:1", "A:2"],
+                allosteric_residues=["A:17", "A:18", "A:19"],
+                n_residues_apo=20,
+            ),
+        ],
+    )
+    m_path = ws / "data" / "benchmarks" / "tier1_dev.json"
+    m_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    m_sha = compute_sha256(m_path)
+    (ws / "data" / "benchmarks" / "manifest_hashes.json").write_text(
+        json.dumps({"files": {"data/benchmarks/tier1_dev.json": m_sha}}, indent=2),
+        encoding="utf-8",
+    )
+
     exp_dir = export_tier_inputs(
         tier="tier1_dev",
         output_dir=ws / "exported",
@@ -1669,6 +1749,7 @@ def test_offline_all_degenerate_and_degen_plus_missing_fail_closed(
                 "residue_scores": [0.0] * len(tdoc["residue_keys"]),
             }
         )
+    assert len(preds) == 2
     inv_preds = []
     for p_info in idx_doc["invariance_probes"]:
         pdoc = json.loads((exp_dir / p_info["file"]).read_text(encoding="utf-8"))
@@ -1710,6 +1791,9 @@ def test_offline_all_degenerate_and_degen_plus_missing_fail_closed(
         assert rep_soft.invariance_check is not None
         assert rep_soft.invariance_check["passed"] is False
         assert rep_soft.invariance_check["reason"] == "degenerate_invariance_probe"
+        if label == "degen_plus_missing":
+            assert rep_soft.records[0].status == "failed_degenerate"
+            assert rep_soft.records[1].status == "failed_crash"
 
         with pytest.raises(ValueError, match="degenerate"):
             evaluate_predictions_file(pf, tier="tier1_dev", mode="fast", require_invariance=True, base_dir=ws)
@@ -1717,6 +1801,294 @@ def test_offline_all_degenerate_and_degen_plus_missing_fail_closed(
 
 def test_exporter_no_dead_private_provenance_alias() -> None:
     """Dead private provenance alias stays retired from evalpipe.exporter."""
-    import evalpipe.exporter as exporter_mod
-
     assert not hasattr(exporter_mod, "_validate_external_predictions_provenance")
+
+
+def test_exporter_upfront_beta_validation_and_block_mismatch_score_drift_none(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """export_tier_inputs/evaluate_predictions_file reject beta <= 0 upfront; early block mismatch emits None score drift."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "ep02_04")
+    with pytest.raises(ValueError, match="beta"):
+        export_tier_inputs("tier1_dev", output_dir=ws / "out_bad", beta=0.0, base_dir=ws)
+    with pytest.raises(ValueError, match="beta"):
+        evaluate_predictions_file(ws / "nonexistent.json", tier="tier1_dev", beta=-0.5, base_dir=ws)
+
+    exp_dir = export_tier_inputs(
+        "tier1_dev",
+        output_dir=ws / "exp_blk_cm",
+        beta=0.5,
+        include_orthosteric_keys=False,
+        with_invariance_probes=True,
+        base_dir=ws,
+    )
+    m_sha = compute_sha256(ws / "data" / "benchmarks" / "tier1_dev.json")
+    idx_doc = json.loads((exp_dir / "index.json").read_text(encoding="utf-8"))
+    tdoc = json.loads((exp_dir / idx_doc["targets"][0]["file"]).read_text(encoding="utf-8"))
+    n_res = len(tdoc["residue_keys"])
+    cmat = np.eye(n_res, dtype=float).tolist()
+    preds = [
+        {
+            "target_id": tdoc["target_id"],
+            "residue_keys": tdoc["residue_keys"],
+            "residue_scores": [float(i) for i in range(n_res)],
+            "connectivity_matrix": cmat,
+            "block_assignments": [i % 2 for i in range(n_res)],
+        }
+    ]
+    inv_preds = []
+    for p_info in idx_doc["invariance_probes"]:
+        pdoc = json.loads((exp_dir / p_info["file"]).read_text(encoding="utf-8"))
+        inv_preds.append(
+            {
+                "probe_id": pdoc["probe_id"],
+                "target_id": pdoc["target_id"],
+                "rot_idx": pdoc["rot_idx"],
+                "residue_keys": pdoc["residue_keys"],
+                "residue_scores": [float(n_res - i) for i in range(n_res)],
+                "connectivity_matrix": cmat,
+                "block_assignments": None,
+            }
+        )
+    meta = SolverMetadata(
+        solver_name="blk_cm_mismatch_solver",
+        family="test",
+        paradigm="classical_physics",
+        taxonomy_group="classical",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+    pf = ws / "blk_cm_mismatch.json"
+    pf.write_text(
+        json.dumps(
+            {
+                "metadata": meta.model_dump(),
+                "seed_regime": "unseeded",
+                "manifest_sha256": m_sha,
+                "beta": 0.5,
+                "predictions": preds,
+                "invariance_predictions": inv_preds,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep = evaluate_predictions_file(pf, tier="tier1_dev", mode="fast", require_invariance=False, base_dir=ws)
+    assert rep.invariance_check is not None
+    assert rep.invariance_check["passed"] is False
+    assert rep.invariance_check["max_abs_score_drift"] is None
+    assert rep.invariance_check["per_target"][0]["max_abs_score_drift"] is None
+
+
+def test_exporter_offline_block_assignments_partition_bijection_invariance(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """Offline invariance verification enforces block_assignments presence parity and partition bijection in both modes."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path)
+    exp_dir = export_tier_inputs(
+        "tier1_dev",
+        output_dir=tmp_path / "exp_blk",
+        beta=0.5,
+        include_orthosteric_keys=False,
+        with_invariance_probes=True,
+        seed=42,
+        base_dir=ws,
+    )
+    idx_doc = json.loads((exp_dir / "index.json").read_text(encoding="utf-8"))
+    t_doc = json.loads((exp_dir / idx_doc["targets"][0]["file"]).read_text(encoding="utf-8"))
+    tid = t_doc["target_id"]
+    keys = t_doc["residue_keys"]
+    n_res = len(keys)
+
+    def _blk_id(k: str) -> int:
+        return (int(k.split(":")[1]) - 1) // max(1, n_res // 4)
+
+    def _blk_score(k: str, jitter: float = 0.0) -> float:
+        return 0.1 + 0.15 * float(_blk_id(k)) + jitter
+
+    # 1. strict_deterministic: relabeled probe blocks pass; reassigned or missing probe blocks fail closed
+    det_meta = SolverMetadata(
+        solver_name="offline_det_blk",
+        family="test",
+        paradigm="classical_physics",
+        taxonomy_group="classical",
+        track="A",
+        uses_orthosteric_seed=False,
+    )
+    det_probes_ok = []
+    det_probes_bad = []
+    det_probes_drop = []
+    for p_entry in idx_doc["invariance_probes"]:
+        p_doc = json.loads((exp_dir / p_entry["file"]).read_text(encoding="utf-8"))
+        p_keys = p_doc["residue_keys"]
+        ok_blks = [_blk_id(k) + 77 for k in p_keys]
+        bad_blks = list(ok_blks)
+        bad_blks[0] = (bad_blks[0] + 1) % 4 + 77
+        base_p = {
+            "probe_id": p_entry["probe_id"],
+            "residue_keys": p_keys,
+            "residue_scores": [_blk_score(k) for k in p_keys],
+        }
+        det_probes_ok.append({**base_p, "block_assignments": ok_blks})
+        det_probes_bad.append({**base_p, "block_assignments": bad_blks})
+        det_probes_drop.append(base_p)
+
+    main_det_pred = {
+        "target_id": tid,
+        "residue_keys": keys,
+        "residue_scores": [_blk_score(k) for k in keys],
+        "block_assignments": [_blk_id(k) for k in keys],
+    }
+    p_det_ok = tmp_path / "det_blk_ok.json"
+    p_det_ok.write_text(
+        json.dumps(
+            {
+                "metadata": det_meta.model_dump(),
+                "seed_regime": "unseeded",
+                "beta": 0.5,
+                "predictions": [main_det_pred],
+                "invariance_predictions": det_probes_ok,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_det_ok = evaluate_predictions_file(p_det_ok, tier="tier1_dev", require_invariance=True, base_dir=ws)
+    assert rep_det_ok.invariance_check is not None
+    assert rep_det_ok.invariance_check["passed"] is True
+
+    for label, probes, match_re in (
+        ("det_blk_bad", det_probes_bad, "Non-bijective"),
+        ("det_blk_drop", det_probes_drop, "presence mismatch"),
+    ):
+        pf = tmp_path / f"{label}.json"
+        pf.write_text(
+            json.dumps(
+                {
+                    "metadata": det_meta.model_dump(),
+                    "seed_regime": "unseeded",
+                    "beta": 0.5,
+                    "predictions": [main_det_pred],
+                    "invariance_predictions": probes,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rep_soft = evaluate_predictions_file(pf, tier="tier1_dev", require_invariance=False, base_dir=ws)
+        assert rep_soft.invariance_check is not None
+        assert rep_soft.invariance_check["passed"] is False
+        with pytest.raises(ValueError, match=match_re):
+            evaluate_predictions_file(pf, tier="tier1_dev", require_invariance=True, base_dir=ws)
+
+    # 2. hardware_two_stage: relabeled blocks across repeats and probes pass; repeat/probe mutation fails closed
+    hw_meta = SolverMetadata(
+        solver_name="offline_hw_blk",
+        family="qpu",
+        paradigm="quantum",
+        taxonomy_group="quantum",
+        track="C",
+        uses_orthosteric_seed=False,
+        invariance_mode="hardware_two_stage",
+        quantum_execution_mode="noisy_simulator",
+        hardware_tier="5A_NISQ",
+        hardware_provenance={
+            "backend_name": "ibm_mock",
+            "shots_per_circuit": 4096,
+            "n_qubits": 4,
+            "n_1q_gates": 12,
+            "n_2q_gates": 16,
+            "depth_2q": 8,
+            "gate_basis": ["rz", "sx", "cx"],
+        },
+    )
+    hw_probes_ok = []
+    hw_probes_bad = []
+    for p_entry in idx_doc["invariance_probes"]:
+        p_doc = json.loads((exp_dir / p_entry["file"]).read_text(encoding="utf-8"))
+        p_keys = p_doc["residue_keys"]
+        ok_blks = [_blk_id(k) + 33 for k in p_keys]
+        bad_blks = list(ok_blks)
+        bad_blks[0] = (bad_blks[0] + 1) % 4 + 33
+        art = {
+            "artifact_kind": "ideal_expectation",
+            "unit_keys": p_keys,
+            "ideal_scores": [_blk_score(k) for k in p_keys],
+        }
+        base_p = {
+            "probe_id": p_entry["probe_id"],
+            "residue_keys": p_keys,
+            "residue_scores": [_blk_score(k, 0.0005) for k in p_keys],
+            "premeasurement_artifact": art,
+        }
+        hw_probes_ok.append({**base_p, "block_assignments": ok_blks})
+        hw_probes_bad.append({**base_p, "block_assignments": bad_blks})
+
+    main_art = {
+        "artifact_kind": "ideal_expectation",
+        "unit_keys": keys,
+        "ideal_scores": [_blk_score(k) for k in keys],
+    }
+    reps_ok = [
+        {
+            "residue_keys": keys,
+            "residue_scores": [_blk_score(k, 0.001) for k in keys],
+            "block_assignments": [_blk_id(k) + 11 for k in keys],
+        },
+        {
+            "residue_keys": keys,
+            "residue_scores": [_blk_score(k, -0.001) for k in keys],
+            "block_assignments": [_blk_id(k) + 22 for k in keys],
+        },
+    ]
+    reps_bad = [
+        reps_ok[0],
+        {
+            "residue_keys": keys,
+            "residue_scores": [_blk_score(k, -0.001) for k in keys],
+            "block_assignments": [(_blk_id(k) + (1 if idx == 0 else 0)) % 4 for idx, k in enumerate(keys)],
+        },
+    ]
+
+    p_hw_ok = tmp_path / "hw_blk_ok.json"
+    p_hw_ok.write_text(
+        json.dumps(
+            {
+                "metadata": hw_meta.model_dump(),
+                "seed_regime": "unseeded",
+                "beta": 0.5,
+                "predictions": [main_det_pred],
+                "premeasurement_artifacts": {tid: main_art},
+                "invariance_same_frame_repeats": {tid: reps_ok},
+                "invariance_predictions": hw_probes_ok,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_hw_ok = evaluate_predictions_file(p_hw_ok, tier="tier1_dev", require_invariance=True, base_dir=ws)
+    assert rep_hw_ok.invariance_check is not None
+    assert rep_hw_ok.invariance_check["passed"] is True
+
+    for label, reps_use, probes_use in (
+        ("hw_blk_bad_rep", reps_bad, hw_probes_ok),
+        ("hw_blk_bad_probe", reps_ok, hw_probes_bad),
+    ):
+        pf = tmp_path / f"{label}.json"
+        pf.write_text(
+            json.dumps(
+                {
+                    "metadata": hw_meta.model_dump(),
+                    "seed_regime": "unseeded",
+                    "beta": 0.5,
+                    "predictions": [main_det_pred],
+                    "premeasurement_artifacts": {tid: main_art},
+                    "invariance_same_frame_repeats": {tid: reps_use},
+                    "invariance_predictions": probes_use,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rep_soft = evaluate_predictions_file(pf, tier="tier1_dev", require_invariance=False, base_dir=ws)
+        assert rep_soft.invariance_check is not None
+        assert rep_soft.invariance_check["passed"] is False
+        with pytest.raises(ValueError, match="Non-bijective"):
+            evaluate_predictions_file(pf, tier="tier1_dev", require_invariance=True, base_dir=ws)

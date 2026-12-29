@@ -1154,7 +1154,7 @@ def null_n1_maslov_sneppen(
     rng = np.random.default_rng(seed)
     replicates: list[np.ndarray] = []
 
-    if n_nb < 2:
+    if n_nb < 2 or swaps_per_edge == 0:
         full_base = bb_mat.copy()
         for i, j, val in base_edges:
             full_base[i, j] = val

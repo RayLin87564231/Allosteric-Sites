@@ -30,6 +30,9 @@ from evalpipe._validation import (
 from evalpipe._validation import (
     loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys,
 )
+from evalpipe._validation import (
+    validate_finite_float as _validate_finite_float,
+)
 from evalpipe._version import HARNESS_VERSION
 from evalpipe.contract import (
     FAILED_STATUSES,
@@ -52,6 +55,7 @@ from evalpipe.hygiene import (
     load_and_clean_structure_with_atoms,
 )
 from evalpipe.invariance import (
+    _block_partitions_bijective,
     align_block_assignments,
     align_solver_output,
     make_se3_permuted_bundle,
@@ -211,6 +215,7 @@ def export_tier_inputs(
     ``evaluate_predictions_file(..., require_invariance=True)`` can independently verify
     score and ``connectivity_matrix`` invariance.
     """
+    beta = _validate_finite_float(beta, "beta", min_value=0.0, strict_low=True)
     _enforce_holdout_guard(
         tier,
         confirm_one_shot_holdout=confirm_one_shot_holdout,
@@ -649,9 +654,21 @@ def _verify_offline_invariance_predictions(
                         residue_keys=rep_it["residue_keys"],
                         residue_scores=rep_it["residue_scores"],
                         connectivity_matrix=rep_it.get("connectivity_matrix"),
+                        block_assignments=rep_it.get("block_assignments"),
                         metadata=metadata,
                     )
                     r_sc, r_cm = align_solver_output(structure, rep_out)
+                    r_blocks = align_block_assignments(structure, rep_out)
+                    if (orig_blocks is None) != (r_blocks is None):
+                        raise ValueError(f"Inconsistent block_assignments presence across Stage-2 repeats for '{tid}'.")
+                    if (
+                        orig_blocks is not None
+                        and r_blocks is not None
+                        and not _block_partitions_bijective(orig_blocks, r_blocks)
+                    ):
+                        raise ValueError(
+                            f"Non-bijective block_assignments partition across Stage-2 repeats for '{tid}'."
+                        )
                     orig_repeats.append(r_sc)
                     if (orig_cmats is None) != (r_cm is None):
                         cmat_mismatch_flag = True
@@ -685,9 +702,19 @@ def _verify_offline_invariance_predictions(
                         residue_keys=p_item["residue_keys"],
                         residue_scores=p_item["residue_scores"],
                         connectivity_matrix=p_item.get("connectivity_matrix"),
+                        block_assignments=p_item.get("block_assignments"),
                         metadata=metadata,
                     )
                     x_sc, x_cm = align_solver_output(xf_struct, p_out)
+                    x_blocks = align_block_assignments(xf_struct, p_out)
+                    if (orig_blocks is None) != (x_blocks is None):
+                        raise ValueError(f"Inconsistent block_assignments presence on probe '{tid}__rot{rot_idx}'.")
+                    if (
+                        orig_blocks is not None
+                        and x_blocks is not None
+                        and not _block_partitions_bijective(orig_blocks, x_blocks[inv_perm])
+                    ):
+                        raise ValueError(f"Non-bijective block_assignments partition on probe '{tid}__rot{rot_idx}'.")
                     xf_runs.append(x_sc[inv_perm])
                     if (xf_cmats is None) != (x_cm is None):
                         cmat_mismatch_flag = True
@@ -787,6 +814,7 @@ def _verify_offline_invariance_predictions(
 
             try:
                 orig_sc, orig_cm = align_solver_output(structure, main_out)
+                orig_blocks = align_block_assignments(structure, main_out)
             except (ValueError, OverflowError, TypeError) as exc:
                 per_target.append(
                     {
@@ -830,6 +858,7 @@ def _verify_offline_invariance_predictions(
             cmat_checked = orig_cm is not None
             err_t: str | None = None
             score_drift_finite = True
+            score_drift_evaluated = False
             cmat_drift_finite = orig_cm is not None
             probes_complete = True
 
@@ -848,14 +877,33 @@ def _verify_offline_invariance_predictions(
                         residue_keys=p_item["residue_keys"],
                         residue_scores=p_item["residue_scores"],
                         connectivity_matrix=p_item.get("connectivity_matrix"),
+                        block_assignments=p_item.get("block_assignments"),
                         metadata=metadata,
                     )
                     xf_sc, xf_cm = align_solver_output(xf_struct, p_out)
+                    xf_blocks = align_block_assignments(xf_struct, p_out)
                 except Exception as exc:
                     probes_complete = False
                     score_drift_finite = False
                     cmat_drift_finite = False
                     err_t = f"Invalid invariance probe '{tid}__rot{rot_idx}': {exc}"
+                    break
+
+                if (orig_blocks is None) != (xf_blocks is None):
+                    probes_complete = False
+                    score_drift_finite = False
+                    cmat_drift_finite = False
+                    err_t = "block_assignments presence mismatch between main and invariance probe."
+                    break
+                if (
+                    orig_blocks is not None
+                    and xf_blocks is not None
+                    and not _block_partitions_bijective(orig_blocks, xf_blocks[inv_perm])
+                ):
+                    probes_complete = False
+                    score_drift_finite = False
+                    cmat_drift_finite = False
+                    err_t = "Non-bijective block_assignments partition between main and invariance probe."
                     break
 
                 with np.errstate(over="ignore", invalid="ignore"):
@@ -867,6 +915,7 @@ def _verify_offline_invariance_predictions(
                     err_t = "Non-finite score drift on invariance probe."
                     break
                 max_drift = max(max_drift, drift)
+                score_drift_evaluated = True
 
                 if (orig_cm is None) != (xf_cm is None):
                     cmat_checked = True
@@ -898,9 +947,7 @@ def _verify_offline_invariance_predictions(
                     "n_chains": len(structure.chains),
                     "n_rotations": n_rot,
                     "invariance_mode": "strict_deterministic",
-                    "max_abs_score_drift": (
-                        max_drift if (score_drift_finite and (probes_complete or cmat_checked)) else None
-                    ),
+                    "max_abs_score_drift": (max_drift if (score_drift_finite and score_drift_evaluated) else None),
                     "max_abs_cmat_drift": (max_cmat_drift if (cmat_drift_finite and probes_complete) else None),
                     "cmat_checked": cmat_checked,
                     "passed": bool(score_ok and cmat_ok),
@@ -961,6 +1008,7 @@ def evaluate_predictions_file(
     """Evaluate a standardized predictions JSON file with exact parity to ``evaluate_solver`` (Protocol v3.5)."""
     if mode not in ("fast", "full"):
         raise ValueError(f"Invalid mode '{mode}'. Expected 'fast' or 'full'.")
+    beta = _validate_finite_float(beta, "beta", min_value=0.0, strict_low=True)
 
     _enforce_holdout_guard(
         tier,

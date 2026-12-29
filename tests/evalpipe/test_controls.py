@@ -1566,6 +1566,12 @@ def test_null_n2_shell_overflow_and_fpocket_scalar_validation() -> None:
         reps = null_n2_distance_shell_shuffle(w, dmat, bb, shell_width=1e-6, n_replicates=2, seed=42)
         assert len(reps) == 2
 
+        # swaps_per_edge=0 returns exact unmodified copies (no-op) without forcing 1 swap
+        reps_zero = null_n1_maslov_sneppen(w, bb, swaps_per_edge=0, n_replicates=2, seed=42)
+        assert len(reps_zero) == 2
+        for rep_z in reps_zero:
+            assert np.array_equal(rep_z, w)
+
         # negative_control_2b_fpocket rejects bool/non-finite/out-of-range scalar kwargs
         for bad_kw in (
             {"min_decoys": True},

@@ -31,6 +31,9 @@ from evalpipe._validation import (
     loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys,
 )
 from evalpipe._validation import (
+    validate_finite_float as _validate_finite_float,
+)
+from evalpipe._validation import (
     validate_strict_int as _validate_strict_int,
 )
 from evalpipe._validation import (
@@ -1429,6 +1432,9 @@ def evaluate_solver(
     """
     if mode not in ("fast", "full"):
         raise ValueError(f"Invalid mode '{mode}'. Expected 'fast' or 'full'.")
+    beta = _validate_finite_float(beta, "beta", min_value=0.0, strict_low=True)
+    timeout_sec = _validate_finite_float(timeout_sec, "timeout_sec", min_value=0.0, strict_low=True)
+    stall_timeout_sec = _validate_finite_float(stall_timeout_sec, "stall_timeout_sec", min_value=0.0, strict_low=True)
     min_null_reps = 1 if mode == "full" else 0
     n_null_graph_replicates = _validate_strict_int(
         n_null_graph_replicates, "n_null_graph_replicates", min_value=min_null_reps

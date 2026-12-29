@@ -211,7 +211,7 @@ def test_quantum_hybrid_subtypes_liveness_mode_and_hardware_provenance() -> None
             {
                 **nisq_prov,
                 "n_2q_gates": 4500,
-                "depth_2q": 600,
+                "depth_2q": 800,
                 "data_loading_2q_gates": 1500,
                 "evolution_2q_gates": 3000,
             },
@@ -2009,7 +2009,7 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
         candidate_name="classical_enm",
         parity_status="same_track_A",
         parity_comparable=True,
-        n_paired_targets=25,
+        n_paired_targets=27,
         n_family_tests=4,
         global_holm_family_size=40,
         mean_pr_auc_baseline=0.20,
@@ -2035,7 +2035,7 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
     paradigm_rep = DistilledParadigmComparisonsReport(
         manifest_sha256="deadbeef",
         taxonomy_group="classical",
-        n_targets=25,
+        n_targets=27,
         global_holm_family_size=40,
         classical_leader="classical_enm",
         families={"vs_fpocket_volume": family_cmp},
@@ -2058,7 +2058,7 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
     leakage_rep = DistilledLeakageComparisonReport(
         manifest_sha256="deadbeef",
         taxonomy_group="deep_learning",
-        n_targets=25,
+        n_targets=27,
         global_holm_family_size=40,
         classical_leader="classical_enm",
         zero_leakage_l2_l3=[zl_row],
@@ -2077,8 +2077,8 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
         track="A",
         uses_orthosteric_seed=False,
         status="ok",
-        n_positive_total=25,
-        n_negative_total=14,
+        n_positive_total=27,
+        n_negative_total=11,
         z_spatial_sep_auroc=0.72,
         adaptive_far=0.14,
         wall_sec=1.5,
@@ -2087,8 +2087,8 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
         manifest_sha256="neg_sha",
         positive_manifest_sha256="pos_sha",
         taxonomy_group="classical",
-        n_positive_targets=25,
-        n_negative_targets=14,
+        n_positive_targets=27,
+        n_negative_targets=11,
         n_spatial_permutations=50,
         n_solvers=1,
         solvers=[spec_row],
@@ -2100,8 +2100,8 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
             manifest_sha256="neg_sha",
             positive_manifest_sha256="pos_sha",
             taxonomy_group="classical",
-            n_positive_targets=25,
-            n_negative_targets=14,
+            n_positive_targets=27,
+            n_negative_targets=11,
             n_solvers=2,
             solvers=[spec_row],
         )
@@ -2110,8 +2110,8 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
             manifest_sha256="neg_sha",
             positive_manifest_sha256="pos_sha",
             taxonomy_group="classical",
-            n_positive_targets=25,
-            n_negative_targets=14,
+            n_positive_targets=27,
+            n_negative_targets=11,
             n_spatial_permutations=1,
             n_solvers=1,
             solvers=[spec_row],
@@ -2137,13 +2137,13 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
     )
     champions_rep = DistilledCrossParadigmChampions(
         manifest_sha256="deadbeef",
-        n_targets=25,
+        n_targets=27,
         champions={"classical": "classical_enm", "deep_learning": "gnn_solver"},
         family_size_m=1,
         global_holm_family_size=40,
         pairs=[champ_pair],
     )
-    assert champions_rep.to_compact_dict()["n_targets"] == 25
+    assert champions_rep.to_compact_dict()["n_targets"] == 27
     with pytest.raises(ValidationError, match="n_targets"):
         DistilledCrossParadigmChampions(
             manifest_sha256="deadbeef",
@@ -2164,7 +2164,7 @@ def test_distilled_schema_v4_panel_models_and_compact_serialization() -> None:
         DistilledParadigmComparisonsReport(
             manifest_sha256="   ",
             taxonomy_group="classical",
-            n_targets=25,
+            n_targets=27,
         )
 
 
@@ -2209,3 +2209,200 @@ def test_validate_external_predictions_provenance_returns_none_and_enforces_rule
             meta,
             require_invariance=True,
         )
+
+
+def test_gate_tier_depth_bounds_and_early_ftqc_gate_sum_accounting() -> None:
+    """Gate-based hardware tiers enforce depth_2q <= n_2q_gates and 5B_Early_FTQC enforces dl_2q + ev_2q == n_2q_gates."""
+    base_prov = {
+        "backend_name": "ibm_mock",
+        "shots_per_circuit": 4096,
+        "n_qubits": 12,
+        "n_1q_gates": 60,
+        "gate_basis": ["rz", "sx", "cx"],
+    }
+
+    # depth_2q > n_2q_gates MUST fail across all three gate-based tiers
+    for hw_tier, extra in (
+        ("5A_NISQ", {"n_2q_gates": 20, "depth_2q": 25}),
+        ("5A_Mid_NISQ", {"n_2q_gates": 500, "depth_2q": 501}),
+        (
+            "5B_Early_FTQC",
+            {
+                "n_2q_gates": 3000,
+                "depth_2q": 3001,
+                "data_loading_2q_gates": 1000,
+                "evolution_2q_gates": 2000,
+            },
+        ),
+    ):
+        with pytest.raises(ValidationError, match="depth_2q <= n_2q_gates"):
+            SolverMetadata(
+                solver_name=f"bad_depth_{hw_tier}",
+                family="quantum_test",
+                paradigm="quantum",
+                taxonomy_group="quantum",
+                track="C",
+                uses_orthosteric_seed=False,
+                quantum_execution_mode="statevector",
+                hardware_tier=hw_tier,
+                hardware_provenance={**base_prov, **extra},
+            )
+
+    # 5B_Early_FTQC data_loading_2q_gates + evolution_2q_gates != n_2q_gates MUST fail
+    with pytest.raises(ValidationError, match="data_loading_2q_gates \\+ evolution_2q_gates == n_2q_gates"):
+        SolverMetadata(
+            solver_name="bad_ftqc_sum",
+            family="quantum_test",
+            paradigm="quantum",
+            taxonomy_group="quantum",
+            track="B",
+            uses_orthosteric_seed=False,
+            quantum_execution_mode="subspace_reference_sim",
+            hardware_tier="5B_Early_FTQC",
+            hardware_provenance={
+                **base_prov,
+                "n_2q_gates": 3000,
+                "depth_2q": 1200,
+                "data_loading_2q_gates": 900,
+                "evolution_2q_gates": 2000,
+            },
+        )
+
+    # Exact equality depth_2q == n_2q_gates and dl_2q + ev_2q == n_2q_gates passes cleanly
+    ok_meta = SolverMetadata(
+        solver_name="ok_ftqc_exact",
+        family="quantum_test",
+        paradigm="quantum",
+        taxonomy_group="quantum",
+        track="B",
+        uses_orthosteric_seed=False,
+        quantum_execution_mode="subspace_reference_sim",
+        hardware_tier="5B_Early_FTQC",
+        hardware_provenance={
+            **base_prov,
+            "n_2q_gates": 3000,
+            "depth_2q": 3000,
+            "data_loading_2q_gates": 1000,
+            "evolution_2q_gates": 2000,
+        },
+    )
+    assert ok_meta.hardware_tier == "5B_Early_FTQC"
+
+    # Physical lower bounds when n_2q_gates > 0: n_qubits >= 2 and depth_2q >= ceil(n_2q_gates / floor(n_qubits / 2))
+    with pytest.raises(ValidationError, match="n_qubits >= 2"):
+        SolverMetadata(
+            solver_name="bad_one_qubit_2q",
+            family="quantum_test",
+            paradigm="quantum",
+            taxonomy_group="quantum",
+            track="C",
+            uses_orthosteric_seed=False,
+            quantum_execution_mode="statevector",
+            hardware_tier="5A_NISQ",
+            hardware_provenance={**base_prov, "n_qubits": 1, "n_2q_gates": 10, "depth_2q": 10},
+        )
+
+    for bad_depth in (0, 10):
+        with pytest.raises(ValidationError, match="depth_2q >= ceil"):
+            SolverMetadata(
+                solver_name=f"bad_parallel_depth_{bad_depth}",
+                family="quantum_test",
+                paradigm="quantum",
+                taxonomy_group="quantum",
+                track="C",
+                uses_orthosteric_seed=False,
+                quantum_execution_mode="statevector",
+                hardware_tier="5A_NISQ",
+                hardware_provenance={**base_prov, "n_qubits": 4, "n_2q_gates": 100, "depth_2q": bad_depth},
+            )
+
+    # Exact Pigeonhole boundary (n_qubits=4, n_2q_gates=100, depth_2q=50) passes cleanly
+    ok_lb = SolverMetadata(
+        solver_name="ok_parallel_depth_exact",
+        family="quantum_test",
+        paradigm="quantum",
+        taxonomy_group="quantum",
+        track="C",
+        uses_orthosteric_seed=False,
+        quantum_execution_mode="statevector",
+        hardware_tier="5A_NISQ",
+        hardware_provenance={**base_prov, "n_qubits": 4, "n_2q_gates": 100, "depth_2q": 50},
+    )
+    assert ok_lb.hardware_tier == "5A_NISQ"
+
+
+def test_distilled_comparison_models_optional_leader_and_zero_leakage_fields() -> None:
+    """Optional leader and zero-leakage comparison fields omit cleanly when None and round-trip when populated."""
+    entry = DistilledComparisonEntry(
+        baseline_name="naive_proximity",
+        candidate_name="gnn_solver",
+        parity_status="same_track_B",
+        parity_comparable=True,
+        n_paired_targets=18,
+        n_family_tests=3,
+        mean_pr_auc_baseline=0.15,
+        mean_pr_auc_candidate=0.30,
+        delta_pr_auc=0.15,
+        mean_auroc_baseline=0.60,
+        mean_auroc_candidate=0.75,
+        delta_auroc=0.15,
+        mean_max_ji_top5_baseline=0.20,
+        mean_max_ji_top5_candidate=0.38,
+        delta_max_ji_top5=0.18,
+        verdict="SUPERIOR",
+        pr_auc_gate={"passed": True, "p_holm": 0.01},
+        auroc_gate={"passed": True, "p_holm": 0.02},
+    )
+
+    # Default None omits optional fields from compact dict (backward compatibility)
+    row_min = DistilledZeroLeakageRow(solver_name="gnn_solver", uses_external_ml=True, n_clean=18)
+    d_row_min = row_min.model_dump(exclude_none=True)
+    for field_name in (
+        "vs_naive_proximity",
+        "vs_seeded_classical_leader",
+        "vs_random_noise",
+        "vs_track_a_classical_leader",
+    ):
+        assert field_name not in d_row_min
+
+    # Populated fields serialize cleanly
+    row_full = DistilledZeroLeakageRow(
+        solver_name="gnn_solver",
+        uses_external_ml=True,
+        n_clean=18,
+        vs_naive_proximity=entry,
+        vs_seeded_classical_leader=entry,
+        vs_random_noise=entry,
+        vs_track_a_classical_leader=entry,
+    )
+    d_row_full = row_full.model_dump(exclude_none=True)
+    for field_name in (
+        "vs_naive_proximity",
+        "vs_seeded_classical_leader",
+        "vs_random_noise",
+        "vs_track_a_classical_leader",
+    ):
+        assert d_row_full[field_name]["verdict"] == "SUPERIOR"
+
+    for cls in (DistilledParadigmComparisonsReport, DistilledLeakageComparisonReport):
+        rep_min = cls(manifest_sha256="deadbeef", taxonomy_group="deep_learning", n_targets=27)
+        c_min = rep_min.to_compact_dict()
+        for field_name in (
+            "seeded_track_a_classical_leader",
+            "seeded_track_b_classical_leader",
+            "track_a_classical_leader",
+        ):
+            assert field_name not in c_min
+
+        rep_full = cls(
+            manifest_sha256="deadbeef",
+            taxonomy_group="deep_learning",
+            n_targets=27,
+            seeded_track_a_classical_leader="seeded_a",
+            seeded_track_b_classical_leader="seeded_b",
+            track_a_classical_leader="unseeded_a",
+        )
+        c_full = rep_full.to_compact_dict()
+        assert c_full["seeded_track_a_classical_leader"] == "seeded_a"
+        assert c_full["seeded_track_b_classical_leader"] == "seeded_b"
+        assert c_full["track_a_classical_leader"] == "unseeded_a"

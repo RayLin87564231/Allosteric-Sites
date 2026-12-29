@@ -16,8 +16,8 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
+from evalpipe._validation import as_real_float_array as _as_real_float_array
 from evalpipe.models import ResidueInfo, ResolutionTier, format_residue_key
-from evalpipe.stats import _as_real_float_array
 
 BACKBONE_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "OXT"})
 
@@ -895,11 +895,10 @@ def align_to_canonical_sequence(
         unmapped = [r for r in chain_res if r.key not in result]
         if unmapped:
             canon_seq: str | None = None
-            uniprot_for_chain: str | None = None
+            uniprot_for_chain: str | None = segs[0].get("uniprot_id") if segs else None
             if canonical_sequences and chain in canonical_sequences:
                 canon_seq = canonical_sequences[chain]
             elif segs:
-                uniprot_for_chain = segs[0].get("uniprot_id")
                 if canonical_sequences and uniprot_for_chain and uniprot_for_chain in canonical_sequences:
                     canon_seq = canonical_sequences[uniprot_for_chain]
                 elif segs[0].get("ref_seq"):

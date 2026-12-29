@@ -31,7 +31,6 @@ def test_tier_manifest_defaults_match_v13_and_harness_ssot() -> None:
     assert manifest.version == "1.3"
     assert manifest.harness_version == HARNESS_VERSION
     assert evalpipe.__version__ == HARNESS_VERSION
-    assert HARNESS_VERSION == "0.6.0"
 
     kinase_manifest = TierManifest(
         tier="aux_kinase_allostery",

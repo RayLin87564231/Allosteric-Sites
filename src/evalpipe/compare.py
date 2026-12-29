@@ -13,7 +13,7 @@ import numpy as np
 from rich.table import Table
 
 from evalpipe._validation import loads_json_no_duplicate_keys as _loads_json_no_duplicate_keys
-from evalpipe._version import HARNESS_VERSION
+from evalpipe._version import COMPATIBLE_RAW_HARNESS_VERSIONS, HARNESS_VERSION
 from evalpipe.contract import (
     CRASH_FAILURE_STATUSES,
     FAILED_STATUSES,
@@ -549,7 +549,9 @@ def compare_runs(
             raise ValueError(
                 f"Fairness mismatch: baseline beta={baseline.beta} != candidate beta={cand.beta} ({cand_p})."
             )
-        if cand.harness_version != baseline.harness_version:
+        if cand.harness_version != baseline.harness_version and not (
+            {cand.harness_version, baseline.harness_version}.issubset(COMPATIBLE_RAW_HARNESS_VERSIONS)
+        ):
             raise ValueError(
                 f"Fairness mismatch: baseline harness_version='{baseline.harness_version}' != "
                 f"candidate harness_version='{cand.harness_version}' ({cand_p})."
@@ -1006,16 +1008,20 @@ def compare_runs(
         }
         leaderboard.append(row_entry)
 
-    # Wiesenfarth (2021) challengeR bootstrap P(rank=1) stability over paired PR-AUC matrix.
+    # Wiesenfarth (2021) challengeR bootstrap P(rank=1) stability over paired PR-AUC matrix
+    # restricted strictly to parity-comparable candidates.
+    comparable_prepared = [item for item in prepared if item["parity_comparable"]]
     rank1_stability: dict[str, float] | None = None
-    if prepared and len(selected_base_records) >= 2:
+    if comparable_prepared and len(selected_base_records) >= 2:
         rank_names: list[str] = [base_meta.solver_name]
         rank_rows: list[np.ndarray] = [
             np.asarray([float(r.pr_auc or 0.0) for r in selected_base_records], dtype=np.float64)
         ]
-        all_names: set[str] = {base_meta.solver_name} | {item["cand"].solver_metadata.solver_name for item in prepared}
+        all_names: set[str] = {base_meta.solver_name} | {
+            item["cand"].solver_metadata.solver_name for item in comparable_prepared
+        }
         seen_names: set[str] = {base_meta.solver_name}
-        for item in prepared:
+        for item in comparable_prepared:
             cname = item["cand"].solver_metadata.solver_name
             if cname not in seen_names:
                 label_name = cname
@@ -1126,6 +1132,8 @@ def render_comparison_rich_table(report: ComparisonReport) -> Table:
                 bool(row.get("uses_external_ml", False)),
                 row.get("paradigm"),
                 row.get("taxonomy_group"),
+                row.get("hybrid_subtype"),
+                row.get("hardware_tier"),
             )
         )
         seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"
@@ -1184,6 +1192,8 @@ def render_comparison_markdown(report: ComparisonReport) -> str:
                 bool(row.get("uses_external_ml", False)),
                 row.get("paradigm"),
                 row.get("taxonomy_group"),
+                row.get("hybrid_subtype"),
+                row.get("hardware_tier"),
             )
         )
         seeded_str = "Yes" if row.get("uses_orthosteric_seed") else "No"

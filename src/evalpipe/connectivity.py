@@ -1763,6 +1763,8 @@ def validate_connectivity_matrix(
 
     offdiag_mask = ~np.eye(n, dtype=bool)
     offdiag_vals_s = C_off_sym_s[offdiag_mask]
+    offdiag_std_s = float(np.std(offdiag_vals_s)) if offdiag_vals_s.size > 0 else 0.0
+    n_nonzero_offdiag = int(np.count_nonzero(np.abs(offdiag_vals_s) > 1e-12))
     if not is_zero_offdiag and offdiag_vals_s.size > 0 and c_off_raw_scale > 0.0 and math.isfinite(c_off_raw_scale):
         q75_s, q25_s = np.percentile(offdiag_vals_s, [75.0, 25.0])
         iqr_s = float(q75_s - q25_s)
@@ -1799,7 +1801,10 @@ def validate_connectivity_matrix(
     axis2_passed = (
         (n_nonfinite == 0)
         and (not is_zero_offdiag)
-        and (iqr_offdiag > 0.0)
+        and (
+            (iqr_offdiag > 0.0)
+            or (math.isfinite(offdiag_std_s) and offdiag_std_s > 1e-12 and n_nonzero_offdiag >= 2 * (n - 1))
+        )
         and (pr_sigma_centered > 1e-9)
         and (pr_sigma_centered >= pr_threshold_centered)
         and (not rank1_degenerate)
@@ -1992,6 +1997,7 @@ def validate_connectivity_matrix(
                                 continue
                             if abs(float(dmat_clean[a_alt, b]) - d_ax) <= dist_match_tol_A:
                                 bg_for_ax.append((a_alt, b))
+                                unique_matched_bg_pairs.add((a_alt, b))
                 if bg_for_ax:
                     strata_pairs.append((a, x, bg_for_ax))
 
@@ -2273,7 +2279,7 @@ def compare_connectivity_matrices(
     else:
         offdiag_rel_frob_norm = 1.0
 
-    coarsening_ok = bool((n_nonfinite == 0) and (mantel_rho >= 0.75))
+    coarsening_ok = bool((n_nonfinite == 0) and (mantel_rho >= 0.75) and (eta_sym_approx <= 0.05))
     noise_ok = bool(
         (n_nonfinite == 0) and (offdiag_rel_frob_norm <= 0.15) and (mantel_rho >= 0.85) and (eta_sym_approx <= 0.05)
     )

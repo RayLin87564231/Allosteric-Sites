@@ -491,7 +491,7 @@ def test_isotonic_weighted_ties_extreme_scales_and_axis2_small_n_guards() -> Non
         assert r_sp["axis2"]["passed"] is False
 
 
-def test_axis4_nonnegative_cfb_huge_scale_and_empty_intermediate_hubs() -> None:
+def test_axis4_nonnegative_cfb_huge_scale_and_empty_intermediate_hubs(repo_paths: dict[str, Path]) -> None:
     """Axis 4 CFB stays nonnegative on disconnected/pendant graphs, survives 0.9e308 scales, fails empty intermediate hubs, and matches protocol docs."""
     # Disconnected non-hub component must not outrank connected relay hubs,
     # and all CFB scores (including pendant dead-end nodes and 3-node bridges) are strictly >= 0.0.
@@ -604,7 +604,7 @@ def test_axis4_nonnegative_cfb_huge_scale_and_empty_intermediate_hubs() -> None:
     assert r_empty_inter["all_axes_passed"] is False
 
     # Evaluation protocol v3.5 matches code (no dead prevalence_covariate_ols_check, IQR under Axis 2)
-    proto_path = Path(__file__).resolve().parents[2] / "docs" / "protocol" / "evaluation_protocol.md"
+    proto_path = repo_paths["root"] / "docs" / "protocol" / "evaluation_protocol.md"
     proto_text = proto_path.read_text(encoding="utf-8")
     assert "prevalence_covariate_ols_check" not in proto_text
     assert not hasattr(ep_stats, "prevalence_covariate_ols_check")
@@ -616,7 +616,7 @@ def test_axis4_nonnegative_cfb_huge_scale_and_empty_intermediate_hubs() -> None:
     assert r"\text{IQR}(C_{\text{off-diag}}) > 0" in axis2_line
 
 
-def test_axis2_anti_rank1_bypass_and_disconnected_cfb_bridge() -> None:
+def test_axis2_anti_rank1_bypass_and_disconnected_cfb_bridge(repo_paths: dict[str, Path]) -> None:
     """Rank-1 outer products and 1-hub stars fail Axis 2 across all N/K; zero-conductance bridges isolate CFB components."""
     # Pure rank-1 outer products (±u u^T, positive & signed, with/without zeroed diag),
     # constant/additive + rank-1, and 1-hub star matrices must fail Axis 2 across all N and K.
@@ -678,7 +678,7 @@ def test_axis2_anti_rank1_bypass_and_disconnected_cfb_bridge() -> None:
         assert rep_ok["axis2"]["rank1_degenerate"] is False
 
     # Protocol doc sync check for rank1_degenerate guard
-    proto_path = Path(__file__).resolve().parents[2] / "docs" / "protocol" / "evaluation_protocol.md"
+    proto_path = repo_paths["root"] / "docs" / "protocol" / "evaluation_protocol.md"
     axis2_line = next(
         line
         for line in proto_path.read_text(encoding="utf-8").splitlines()
@@ -2011,3 +2011,101 @@ def test_compare_connectivity_directories_rejects_negative_dmat_and_suppresses_o
         with pytest.raises(ValueError, match="Mismatched 'ca_dmat'"):
             compare_connectivity_directories(d_i_ovf, d_a_ovf)
     assert not caught
+
+
+def test_axis2_passes_connected_sparse_high_rank_and_rejects_sparse_outliers_and_degenerates() -> None:
+    """Axis 2 accepts connected sparse high-rank matrices (>75% zeros) while rejecting outlier hacks, constants, and rank-1."""
+    n = 40
+    _coords, dmat = _make_synthetic_protein_geometry(n=n, seed=101)
+    ortho = [0, 1, 2]
+    allo = [17, 18, 19]
+
+    # Connected sparse high-rank graph (backbone chain + deterministic long-range chords, >85% zeros)
+    c_sparse = np.zeros((n, n), dtype=np.float64)
+    rng = np.random.default_rng(202)
+    for i in range(n - 1):
+        w = float(rng.uniform(0.4, 1.5))
+        c_sparse[i, i + 1] = c_sparse[i + 1, i] = w
+    for i in range(0, n - 5, 2):
+        j = (i + 7) % n
+        if i != j:
+            w = float(rng.uniform(0.2, 1.2))
+            c_sparse[i, j] = c_sparse[j, i] = w
+
+    off_mask = ~np.eye(n, dtype=bool)
+    zero_frac = float(np.mean(c_sparse[off_mask] == 0.0))
+    assert zero_frac > 0.75
+
+    rep_sparse = validate_connectivity_matrix(c_sparse, dmat, ortho, allo, evaluate_axes_3_4=False)
+    assert rep_sparse["axis1"]["passed"] is True
+    assert rep_sparse["axis2"]["iqr_offdiag"] == 0.0
+    assert rep_sparse["axis2"]["passed"] is True
+
+    # Sparse outlier hack (< 2*(n-1) nonzero off-diagonal entries) MUST fail Axis 2
+    c_outlier = np.zeros((n, n), dtype=np.float64)
+    for idx in range(0, 16, 2):
+        c_outlier[idx, idx + 1] = c_outlier[idx + 1, idx] = 1.0 + 0.1 * idx
+    assert int(np.count_nonzero(c_outlier[off_mask])) < 2 * (n - 1)
+    rep_outlier = validate_connectivity_matrix(c_outlier, dmat, ortho, allo, evaluate_axes_3_4=False)
+    assert rep_outlier["axis2"]["passed"] is False
+
+    # Constant off-diagonal matrix MUST still fail Axis 2
+    c_const = np.ones((n, n), dtype=np.float64)
+    np.fill_diagonal(c_const, 0.0)
+    rep_const = validate_connectivity_matrix(c_const, dmat, ortho, allo, evaluate_axes_3_4=False)
+    assert rep_const["axis2"]["passed"] is False
+
+    # Rank-1 outer product MUST still fail Axis 2
+    v = np.linspace(1.0, 3.0, n)
+    c_rank1 = np.outer(v, v)
+    np.fill_diagonal(c_rank1, 0.0)
+    rep_r1 = validate_connectivity_matrix(c_rank1, dmat, ortho, allo, evaluate_axes_3_4=False)
+    assert rep_r1["axis2"]["passed"] is False
+
+
+def test_axis5_coarsening_fidelity_rejects_asymmetric_approximations() -> None:
+    """Axis 5 coarsening fidelity (g4_passed) fails closed when eta_sym_approx > 0.05 even if symmetrized Mantel rho == 1."""
+    n = 24
+    _coords, dmat = _make_synthetic_protein_geometry(n=n, seed=303)
+    rng = np.random.default_rng(304)
+    mat_b = rng.normal(0.0, 1.0, size=(n, 10))
+    c_ideal = 0.5 * (mat_b @ mat_b.T + (mat_b @ mat_b.T).T)
+    np.fill_diagonal(c_ideal, 0.0)
+
+    # Upper-triangular-only copy has exact same symmetrized off-diagonal (Mantel rho == 1.0)
+    # but severe asymmetry (eta_sym_approx > 0.05), so coarsening fidelity MUST fail.
+    c_asym = np.triu(c_ideal, k=1) * 2.0
+    cmp_asym = compare_connectivity_matrices(c_ideal, c_asym, ca_dmat=dmat)
+    assert cmp_asym["mantel_spearman_rho"] == pytest.approx(1.0, abs=1e-12)
+    assert cmp_asym["eta_sym_approx"] > 0.05
+    assert cmp_asym["coarsening_fidelity_passed"] is False
+    assert cmp_asym["g4_passed"] is False
+    assert cmp_asym["noise_fidelity_passed"] is False
+    assert cmp_asym["g5_passed"] is False
+
+
+def test_axis3_fallback_records_unique_matched_bg_pairs() -> None:
+    """Axis 3 cross-orthosteric fallback counts borrowed distance-matched background pairs in n_bg_pairs."""
+    # Construct geometry where ortho[0] has NO background node at d(ortho[0], allo[0]) = 20 A,
+    # while ortho[1] DOES have a background node at 20 A, exercising the cross-orthosteric fallback.
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],  # 0: ortho[0]
+            [10.0, 0.0, 0.0],  # 1: ortho[1]
+            [20.0, 0.0, 0.0],  # 2: allo[0] (d from ortho[0] = 20 A, d from ortho[1] = 10 A <= 12 A)
+            [30.0, 0.0, 0.0],  # 3: bg[0] (d from ortho[0] = 30 A, d from ortho[1] = 20 A!)
+            [35.0, 0.0, 0.0],  # 4: bg[1]
+            [40.0, 0.0, 0.0],  # 5: bg[2]
+        ],
+        dtype=np.float64,
+    )
+    dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+    rng = np.random.default_rng(11)
+    c_mat = rng.normal(0.0, 0.05, size=(6, 6))
+    c_mat = 0.5 * (c_mat + c_mat.T)
+    np.fill_diagonal(c_mat, 0.0)
+    c_mat[0, 2] = c_mat[2, 0] = 5.0
+    rep = validate_connectivity_matrix(c_mat, dmat, [0, 1], [2], evaluate_axes_3_4=True)
+    assert rep["axis3"] is not None
+    assert rep["axis3"]["n_pos_pairs"] == 1
+    assert rep["axis3"]["n_bg_pairs"] >= 1

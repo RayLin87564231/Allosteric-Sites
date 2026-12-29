@@ -523,12 +523,6 @@ def _extract_container_runtime_and_name(
     return (exe, found_name) if found_name is not None else None
 
 
-def _extract_docker_container_name(args_str: str) -> str | None:
-    """Extract container name from a ``docker``/``podman [container] run ... --name <cname>`` command line."""
-    parsed = _extract_container_runtime_and_name(args_str)
-    return parsed[1] if parsed is not None else None
-
-
 def _sample_docker_containers_cpu_pct(
     container_names: Sequence[str | tuple[str, str]],
     *,
@@ -895,8 +889,11 @@ def run_monitored_subprocess(
     Kills the entire process group cleanly on stall or compute ceiling with zero
     orphaned process trees or Docker containers.
     """
-    active_t, active_s, active_mode = get_active_watchdog_limits()
     eff_poll_base = _validate_watchdog_float(poll_interval_sec, "poll_interval_sec", strict_positive=True)
+    if timeout_sec is None or stall_timeout_sec is None or liveness_mode is None:
+        active_t, active_s, active_mode = get_active_watchdog_limits()
+    else:
+        active_t, active_s, active_mode = timeout_sec, stall_timeout_sec, liveness_mode
     eff_timeout = _validate_watchdog_float(
         active_t if timeout_sec is None else timeout_sec,
         "timeout_sec",

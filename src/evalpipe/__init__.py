@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from evalpipe._version import (
+    COMPATIBLE_RAW_HARNESS_VERSIONS,
     DATASET_VERSION,
     DISTILLED_SCHEMA_VERSION,
     HARNESS_VERSION,
@@ -120,6 +121,7 @@ from evalpipe.watchdog import (
 
 __all__ = [
     "AA3_TO_1",
+    "COMPATIBLE_RAW_HARNESS_VERSIONS",
     "DATASET_VERSION",
     "DISTILLED_SCHEMA_VERSION",
     "FAILED_STATUSES",

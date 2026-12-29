@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import warnings
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+from typer.testing import CliRunner
 
+from evalpipe.cli import app
 from evalpipe.hygiene import extract_partner_contacts, parse_mmcif_atoms
 from evalpipe.manifests import (
     AA3_TO_1,
@@ -19,7 +23,9 @@ from evalpipe.manifests import (
     compute_sequence_identity,
     compute_sha256,
     compute_tm_score,
+    entry_seq_bounds,
     extract_ca_and_sequence,
+    kabsch_weighted,
     load_manifest,
     verify_manifest_hashes,
 )
@@ -579,7 +585,7 @@ def test_tier3_challenge_targets_and_controls(repo_paths: dict[str, Path]) -> No
     assert len(myc.orthosteric_residues) >= 20
 
 
-def test_zero_cross_tier_leakage_audit_and_rcsb_log(repo_paths: dict[str, Path]) -> None:
+def test_zero_cross_tier_leakage_audit(repo_paths: dict[str, Path]) -> None:
     audit_path = repo_paths["bench_dir"] / "leakage_audit.json"
     assert audit_path.exists()
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
@@ -588,12 +594,9 @@ def test_zero_cross_tier_leakage_audit_and_rcsb_log(repo_paths: dict[str, Path])
     assert audit["n_pairs_checked"] >= 800
     assert audit["max_seq_id"] < 0.30
     assert audit["max_tm_score"] < 0.50
-
-    if "rcsb_tier3_myosin_verification" in audit:
-        rcsb_log = audit["rcsb_tier3_myosin_verification"]
-        for pid in ("9I8P", "31GZ", "9GZ2", "4DB1", "5N69", "8QYP"):
-            assert pid in rcsb_log
-            assert "http_status" in rcsb_log[pid]
+    assert len(audit["per_tier_counts"]) == 5
+    assert audit["within_tier_redundancy"]["passed"] is True
+    assert audit["aux_kinase_isolation"]["passed"] is True
 
 
 @pytest.mark.requires_structures
@@ -623,6 +626,8 @@ def test_seq_id_tm_score_and_leakage_detector_unit(repo_paths: dict[str, Path]) 
     c_1s1m, s_1s1m, _ = extract_ca_and_sequence(p_1s1m, ["A", "B"])
     tm_1s1m_4obe = compute_tm_score(c_1s1m, coords, seq_a=s_1s1m, seq_b=seq)
     assert tm_1s1m_4obe >= 0.58, f"Expected exact TM(1S1M, 4OBE) >= 0.58, got {tm_1s1m_4obe}"
+    tm_1s1m_rot = compute_tm_score(c_1s1m @ rot.T + np.array([25.0, -40.0, 18.5]), coords, seq_a=s_1s1m, seq_b=seq)
+    assert abs(tm_1s1m_4obe - tm_1s1m_rot) <= 1e-12
 
     p_2qll = bench_dir / "structures" / "pdb_00002qll.cif"
     assert p_2qll.exists()
@@ -632,10 +637,22 @@ def test_seq_id_tm_score_and_leakage_detector_unit(repo_paths: dict[str, Path]) 
     tm_2qll_rot = compute_tm_score(c_2qll, rotated, seq_a=s_2qll, seq_b=seq)
     assert abs(tm_2qll_4obe - tm_2qll_rot) <= 1e-12
 
-    t3 = load_manifest(bench_dir / "tier3_challenge.json")
-    kras_entry = next(e for e in t3.entries if e.target_id == "KRAS_G12C_official")
-    fake_m1 = TierManifest(tier="tier1_dev", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[kras_entry])
-    fake_m2 = TierManifest(tier="tier2_holdout", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[kras_entry])
+    syn_kras = BenchmarkEntry(
+        target_id="SYN_KRAS_DUP",
+        tier="tier1_dev",
+        stratum="cryptic",
+        archetype="compact_globular",
+        uniprot_id="P01116",
+        apo_pdb="4OBE",
+        apo_chains=["B"],
+        apo_cif_path="data/structures/pdb_00004obe.cif",
+        apo_resolution_A=1.24,
+        orthosteric_residues=["B:12"],
+        allosteric_residues=["B:95"],
+        n_residues_apo=len(seq),
+    )
+    fake_m1 = TierManifest(tier="tier1_dev", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[syn_kras])
+    fake_m2 = TierManifest(tier="tier2_holdout", created_utc="2026-01-01T00:00:00Z", n_entries=1, entries=[syn_kras])
     leaky_audit = audit_cross_tier_leakage({"tier1_dev": fake_m1, "tier2_holdout": fake_m2}, base_dir=root)
     assert leaky_audit["passed"] is False
     assert leaky_audit["n_violations"] == 1
@@ -643,8 +660,7 @@ def test_seq_id_tm_score_and_leakage_detector_unit(repo_paths: dict[str, Path]) 
     assert leaky_audit["max_tm_score"] > 0.99
 
 
-@pytest.mark.requires_structures
-def test_tm_score_asymmetric_fold_and_1s1m_4obe(repo_paths: dict[str, Path]) -> None:
+def test_tm_score_asymmetric_fold_se3_invariance() -> None:
     """Multi-length fragment seeding recovers embedded folds with <= 1e-12 SE(3) invariance."""
     t = np.linspace(0.0, 12.0 * np.pi, 120)
     small_fold = np.column_stack(
@@ -671,26 +687,6 @@ def test_tm_score_asymmetric_fold_and_1s1m_4obe(repo_paths: dict[str, Path]) -> 
     rot2 = Rotation.random(random_state=99).as_matrix()
     tm_se3 = compute_tm_score(big_multidomain @ rot2.T + np.array([-11.0, 7.5, 33.2]), small_fold)
     assert abs(tm_big_small - tm_se3) <= 1e-12
-
-    cif_1s1m = next(
-        (
-            p
-            for p in (
-                repo_paths["bench_struct_dir"] / "pdb_00001s1m.cif",
-                repo_paths["struct_dir"] / "pdb_00001s1m.cif",
-            )
-            if p.exists()
-        ),
-        None,
-    )
-    cif_4obe = repo_paths["struct_dir"] / "pdb_00004obe.cif"
-    if cif_1s1m is not None and cif_4obe.exists():
-        c_1s1m, s_1s1m, _ = extract_ca_and_sequence(cif_1s1m, ["A", "B"])
-        c_4obe, s_4obe, _ = extract_ca_and_sequence(cif_4obe, ["B"])
-        tm_real = compute_tm_score(c_1s1m, c_4obe, seq_a=s_1s1m, seq_b=s_4obe)
-        assert tm_real >= 0.58
-        tm_real_rot = compute_tm_score(c_1s1m @ rot2.T + shift, c_4obe, seq_a=s_1s1m, seq_b=s_4obe)
-        assert abs(tm_real - tm_real_rot) <= 1e-12
 
 
 def test_align_sequences_nw_gap_transition_symmetry() -> None:
@@ -879,7 +875,7 @@ def test_verify_manifest_hashes_explicit_base_dir_never_falls_back(
     hp.write_text(real_hashes, encoding="utf-8")
 
     verdict = verify_manifest_hashes(hp, base_dir=empty_dir)
-    assert len(verdict) >= 4
+    assert len(verdict) == 5
     assert all(ok is False for ok in verdict.values())
 
 
@@ -888,8 +884,6 @@ def test_verify_manifest_hashes_blocks_abs_traversal_and_directory_entries(
     repo_paths: dict[str, Path],
 ) -> None:
     """verify_manifest_hashes rejects absolute paths, '..' escapes, and directories cleanly."""
-    import os
-
     real_t1 = (repo_paths["bench_dir"] / "tier1_dev.json").resolve()
     t1_sha = compute_sha256(real_t1)
     sandbox = (tmp_path / "sandbox").resolve()
@@ -946,18 +940,16 @@ def test_verify_manifest_hashes_rejects_embedded_nul_byte_cleanly(tmp_path: Path
     }
 
 
-def test_verify_manifest_hashes_malformed_json_and_tm_score_nonfinite(tmp_path: Path) -> None:
+def test_verify_manifest_hashes_malformed_json_and_tm_score_nonfinite(
+    tmp_path: Path,
+    cli_runner: CliRunner,
+) -> None:
     """verify_manifest_hashes returns {} on JSON list (CLI exit 1) & compute_tm_score raises ValueError on NaN/Inf."""
-    from typer.testing import CliRunner
-
-    from evalpipe.cli import app
-    from evalpipe.manifests import kabsch_weighted
-
     for payload in ("[]", '{"files": []}', '"not_a_dict"'):
         bad_hf = tmp_path / "bad_hashes.json"
         bad_hf.write_text(payload, encoding="utf-8")
         assert verify_manifest_hashes(bad_hf, base_dir=tmp_path) == {}
-        res = CliRunner().invoke(app, ["verify-manifests", "--hashes-path", str(bad_hf)])
+        res = cli_runner.invoke(app, ["verify-manifests", "--hashes-path", str(bad_hf)])
         assert res.exit_code == 1
         assert isinstance(res.exception, SystemExit)
 
@@ -998,10 +990,6 @@ def test_manifests_reject_duplicate_json_keys(tmp_path: Path) -> None:
 
 def test_kabsch_and_tm_score_reject_complex_and_bool() -> None:
     """kabsch_weighted and compute_tm_score strictly reject complex and bool inputs."""
-    import warnings
-
-    from evalpipe.manifests import kabsch_weighted
-
     ok = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0], [15.0, 0.0, 0.0]])
     cplx = ok.astype(np.complex128) + 1j
     b_arr = np.array([[True, False, False], [False, True, False], [False, False, True], [True, True, False]])
@@ -1022,8 +1010,6 @@ def test_kabsch_and_tm_score_reject_complex_and_bool() -> None:
 
 def test_entry_seq_bounds_resolves_explicit_and_declared_ranges() -> None:
     """Public entry_seq_bounds prefers explicit fields and falls back to declarative notes."""
-    from evalpipe.manifests import entry_seq_bounds
-
     base_kw: dict[str, Any] = dict(
         target_id="SEQ_TEST",
         tier="tier1_dev",
@@ -1043,6 +1029,9 @@ def test_entry_seq_bounds_resolves_explicit_and_declared_ranges() -> None:
 
     e_note = BenchmarkEntry(**base_kw, scope_note="Kinase domain residues 242-513 only")
     assert entry_seq_bounds(e_note) == (242, 513)
+
+    e_motor = BenchmarkEntry(**base_kw, scope_note="Motor domain residues 1-780 only")
+    assert entry_seq_bounds(e_motor) == (1, 780)
 
     e_year = BenchmarkEntry(**base_kw, scope_note="Published (1998-2055) reference")
     assert entry_seq_bounds(e_year) == (None, None)

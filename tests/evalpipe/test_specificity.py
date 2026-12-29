@@ -17,6 +17,7 @@ from evalpipe.exporter import export_tier_inputs
 from evalpipe.hygiene import CleanedStructure, GraphBundle
 from evalpipe.manifests import compute_sha256, load_manifest
 from evalpipe.models import BenchmarkEntry, ResidueInfo, ResolutionTier, TierManifest
+from evalpipe.sanity_solvers import RandomNoiseSolver
 from evalpipe.specificity import (
     canonical_pseudo_orthosteric_patch,
     compute_specificity_summary,
@@ -1444,7 +1445,30 @@ def test_evaluate_specificity_target_id_subsets_and_validation(
 
 def test_specificity_no_dead_private_compat_aliases() -> None:
     """Dead private compatibility aliases stay retired from evalpipe.specificity."""
-    import evalpipe.specificity as specificity_mod
-
     assert not hasattr(specificity_mod, "_compute_specificity_summary")
     assert not hasattr(specificity_mod, "_compute_within_protein_spatial_null_z")
+
+
+def test_specificity_upfront_beta_and_permutations_validation(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """evaluate_specificity and evaluate_specificity_predictions reject invalid beta/timeouts/permutations upfront."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "spec_upfront")
+    solver = RandomNoiseSolver()
+    for bad_kw in (
+        {"beta": 0.0},
+        {"timeout_sec": 0.0},
+        {"stall_timeout_sec": 0.0},
+        {"n_spatial_permutations": 1},
+    ):
+        with pytest.raises(ValueError):
+            evaluate_specificity(solver, base_dir=ws, **bad_kw)  # type: ignore[arg-type]
+    for bad_kw in ({"beta": -0.1}, {"n_spatial_permutations": 1}):
+        with pytest.raises(ValueError):
+            evaluate_specificity_predictions(
+                ws / "missing_pos.json",
+                ws / "missing_neg.json",
+                base_dir=ws,
+                **bad_kw,  # type: ignore[arg-type]
+            )

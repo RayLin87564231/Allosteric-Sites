@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from evalpipe.contract import AllostericSolver
-from evalpipe.hygiene import CleanedStructure
+from evalpipe.hygiene import CleanedStructure, GraphBundle
+from evalpipe.models import ResidueInfo, ResolutionTier
 from evalpipe.sanity_solvers import NaiveProximitySolver, RandomNoiseSolver
 
 
@@ -71,10 +72,7 @@ def test_sanity_solvers_metadata_determinism_and_permutation_invariance(
 
 
 def test_naive_proximity_oligomer_uses_nearest_orthosteric_residue_not_centroid() -> None:
-    """P0 regression: symmetric homodimer orthosteric pockets must NOT collapse to central cavity centroid."""
-    from evalpipe.hygiene import GraphBundle
-    from evalpipe.models import ResidueInfo, ResolutionTier
-
+    """Symmetric homodimer orthosteric pockets must not collapse to the central cavity centroid."""
     # Symmetric homodimer: Chain A near x = -25 A, Chain B near x = +25 A, central cavity residue at x = 0 A
     pts = np.array(
         [

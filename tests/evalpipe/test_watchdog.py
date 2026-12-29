@@ -276,20 +276,14 @@ def test_watchdog_docker_liveness_orphan_reap_and_wait4_baseline_isolation(
     write_mini_benchmark_workspace: Any,
 ) -> None:
     """Docker container CPU liveness, docker rm -f teardown, os.wait4 exact accounting, and baseline_pids isolation."""
-    assert (
-        watchdog_mod._extract_docker_container_name(
-            "docker run --rm --name evalpipe-deeppocket-abc123 allostery/deeppocket:py310"
-        )
-        == "evalpipe-deeppocket-abc123"
-    )
-    assert (
-        watchdog_mod._extract_docker_container_name(
-            "/usr/local/bin/docker -H unix:///var/run/docker.sock run --name=evalpipe-mef-xyz img"
-        )
-        == "evalpipe-mef-xyz"
-    )
-    assert watchdog_mod._extract_docker_container_name("docker stats --no-stream foo") is None
-    assert watchdog_mod._extract_docker_container_name("python3 worker.py --name notdocker") is None
+    assert watchdog_mod._extract_container_runtime_and_name(
+        "docker run --rm --name evalpipe-deeppocket-abc123 allostery/deeppocket:py310"
+    ) == ("docker", "evalpipe-deeppocket-abc123")
+    assert watchdog_mod._extract_container_runtime_and_name(
+        "/usr/local/bin/docker -H unix:///var/run/docker.sock run --name=evalpipe-mef-xyz img"
+    ) == ("docker", "evalpipe-mef-xyz")
+    assert watchdog_mod._extract_container_runtime_and_name("docker stats --no-stream foo") is None
+    assert watchdog_mod._extract_container_runtime_and_name("python3 worker.py --name notdocker") is None
 
     fake_ps = "\n".join(
         [
@@ -602,35 +596,32 @@ def test_watchdog_gpu_simulator_mode_and_nvidia_smi_liveness(
     assert "CPU/Docker/GPU" not in (run_solver_with_watchdog.__doc__ or "")
 
 
-def test_extract_docker_container_name_stops_at_positional_image() -> None:
-    """_extract_docker_container_name ignores --name inside container command args after IMAGE."""
+def test_extract_container_runtime_and_name_stops_at_positional_image() -> None:
+    """_extract_container_runtime_and_name ignores --name inside container command args after IMAGE."""
+    assert watchdog_mod._extract_container_runtime_and_name(
+        "docker run --rm --name my_solver_1 img:latest python run.py --name inner"
+    ) == ("docker", "my_solver_1")
+    assert watchdog_mod._extract_container_runtime_and_name(
+        "docker run --rm -v /a:/b -e FOO=1 --gpus all --name my_solver_2 img:latest --name inner"
+    ) == ("docker", "my_solver_2")
+    assert watchdog_mod._extract_container_runtime_and_name(
+        "docker run -itw /work --name=my_solver_3 img:latest arg"
+    ) == ("docker", "my_solver_3")
     assert (
-        watchdog_mod._extract_docker_container_name(
-            "docker run --rm --name my_solver_1 img:latest python run.py --name inner"
+        watchdog_mod._extract_container_runtime_and_name(
+            "docker run --rm img:latest python run.py --name not_a_container"
         )
-        == "my_solver_1"
-    )
-    assert (
-        watchdog_mod._extract_docker_container_name(
-            "docker run --rm -v /a:/b -e FOO=1 --gpus all --name my_solver_2 img:latest --name inner"
-        )
-        == "my_solver_2"
-    )
-    assert (
-        watchdog_mod._extract_docker_container_name("docker run -itw /work --name=my_solver_3 img:latest arg")
-        == "my_solver_3"
-    )
-    assert (
-        watchdog_mod._extract_docker_container_name("docker run --rm img:latest python run.py --name not_a_container")
         is None
     )
     assert (
-        watchdog_mod._extract_docker_container_name(
+        watchdog_mod._extract_container_runtime_and_name(
             "docker run --rm -v /tmp:/work -w /work img:latest --name=not_a_container"
         )
         is None
     )
-    assert watchdog_mod._extract_docker_container_name("docker run --rm -- img:latest --name not_a_container") is None
+    assert (
+        watchdog_mod._extract_container_runtime_and_name("docker run --rm -- img:latest --name not_a_container") is None
+    )
 
 
 def test_watchdog_podman_runtime_propagation_and_docker_parser(
@@ -647,8 +638,14 @@ def test_watchdog_podman_runtime_propagation_and_docker_parser(
     assert watchdog_mod._extract_container_runtime_and_name(
         ["/usr/bin/podman", "--url", "unix:///run/podman.sock", "container", "run", "--name=p_cont", "alpine"]
     ) == ("podman", "p_cont")
-    assert watchdog_mod._extract_docker_container_name("docker container run --name c_sub ubuntu") == "c_sub"
-    assert watchdog_mod._extract_docker_container_name("docker --tlscacert /ca.pem run --name c_tls ubuntu") == "c_tls"
+    assert watchdog_mod._extract_container_runtime_and_name("docker container run --name c_sub ubuntu") == (
+        "docker",
+        "c_sub",
+    )
+    assert watchdog_mod._extract_container_runtime_and_name("docker --tlscacert /ca.pem run --name c_tls ubuntu") == (
+        "docker",
+        "c_tls",
+    )
     assert watchdog_mod._extract_container_runtime_and_name("docker container ls --name foo") is None
     assert watchdog_mod._extract_container_runtime_and_name("podman container run --rm ubuntu --name inner") is None
 

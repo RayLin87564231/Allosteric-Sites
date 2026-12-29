@@ -417,7 +417,7 @@ def extract_ca_and_sequence(
             continue
         comp = a["comp"]
         group = a["group"]
-        if group != "ATOM" and comp not in MODIFIED_AA_MAP and comp not in ("SEC", "PYL"):
+        if group != "ATOM" and comp not in MODIFIED_AA_MAP:
             continue
         if comp not in AA3_TO_1:
             continue

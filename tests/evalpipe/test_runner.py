@@ -29,7 +29,7 @@ from evalpipe.hygiene import (
     build_structural_graph,
     load_and_clean_structure,
 )
-from evalpipe.manifests import compute_sha256, entry_seq_bounds, load_manifest
+from evalpipe.manifests import compute_sha256, load_manifest
 from evalpipe.metrics import evaluate_top5_hits
 from evalpipe.models import BenchmarkEntry, ProjectedSite, ResidueInfo, ResolutionTier
 from evalpipe.projection import build_surface_and_distal_mask
@@ -154,62 +154,9 @@ def test_holdout_anti_peeking_guard_and_unknown_tier() -> None:
     with pytest.raises(ValueError, match="Unknown tier"):
         evaluate_solver(rnd, tier="unknown_tier", mode="fast")  # type: ignore[arg-type]
 
-
-def test_declarative_entry_seq_bounds_without_hardcoded_target_ids() -> None:
-    """entry_seq_bounds reads explicit min_seq/max_seq fields and scope_note annotations for any target_id."""
-    common: dict[str, Any] = {
-        "tier": "tier1_dev",
-        "stratum": "preformed",
-        "archetype": "compact_globular",
-        "apo_chains": ["A"],
-        "apo_resolution_A": 2.0,
-        "orthosteric_residues": [],
-        "allosteric_residues": [],
-    }
-    e_explicit = BenchmarkEntry(
-        target_id="ARBITRARY_TARGET_1",
-        uniprot_id="P10001",
-        apo_pdb="1AAA",
-        apo_cif_path="a.cif",
-        min_seq=10,
-        max_seq=350,
-        n_residues_apo=340,
-        **common,
-    )
-    assert entry_seq_bounds(e_explicit) == (10, 350)
-
-    e_scope_range = BenchmarkEntry(
-        target_id="ARBITRARY_TARGET_2",
-        uniprot_id="P10002",
-        apo_pdb="1BBB",
-        apo_cif_path="b.cif",
-        scope_note="Kinase-domain control cropped to residues 242-513",
-        n_residues_apo=272,
-        **common,
-    )
-    assert entry_seq_bounds(e_scope_range) == (242, 513)
-
-    e_motor = BenchmarkEntry(
-        target_id="ARBITRARY_TARGET_3",
-        uniprot_id="P10003",
-        apo_pdb="1CCC",
-        apo_cif_path="c.cif",
-        scope_note="Motor domain residues 1-780 only",
-        n_residues_apo=775,
-        **common,
-    )
-    assert entry_seq_bounds(e_motor) == (1, 780)
-
-    e_unbounded = BenchmarkEntry(
-        target_id="ARBITRARY_TARGET_4",
-        uniprot_id="P10004",
-        apo_pdb="1DDD",
-        apo_cif_path="d.cif",
-        scope_note="Full-length apo crystal structure",
-        n_residues_apo=200,
-        **common,
-    )
-    assert entry_seq_bounds(e_unbounded) == (None, None)
+    for bad_kw in ({"beta": 0.0}, {"timeout_sec": 0.0}, {"stall_timeout_sec": 0.0}):
+        with pytest.raises(ValueError):
+            evaluate_solver(rnd, tier="tier1_dev", mode="fast", **bad_kw)  # type: ignore[arg-type]
 
 
 def test_nulls_n1_n2_gated_for_custom_graph_and_sanity_controls(
@@ -943,20 +890,39 @@ def test_fixed_full_denominator_on_crashing_and_mismatched_solver() -> None:
     assert rep.records[1].pr_auc == 0.0
 
 
-@pytest.mark.requires_structures
-def test_tier3_blind_1nkp_handling() -> None:
+def test_blind_target_handling_offline(
+    tmp_path: Path,
+    write_mini_benchmark_workspace: Any,
+) -> None:
+    """Blind targets (stratum='blind', allosteric_residues=[]) emit blind_predicted without touching locked tier3_challenge."""
+    ws, _, _, _ = write_mini_benchmark_workspace(tmp_path / "blind_ws")
+    m_path = ws / "data" / "benchmarks" / "tier1_dev.json"
+    m_doc = json.loads(m_path.read_text(encoding="utf-8"))
+    blind_entry = dict(m_doc["entries"][0])
+    blind_entry["target_id"] = "SYN_BLIND_1"
+    blind_entry["stratum"] = "blind"
+    blind_entry["allosteric_residues"] = []
+    blind_entry["allosteric_residues_distal"] = []
+    m_doc["entries"] = [blind_entry]
+    m_doc["n_entries"] = 1
+    m_path.write_text(json.dumps(m_doc, indent=2), encoding="utf-8")
+    m_sha = compute_sha256(m_path)
+    (ws / "data" / "benchmarks" / "manifest_hashes.json").write_text(
+        json.dumps({"files": {"data/benchmarks/tier1_dev.json": m_sha}}, indent=2),
+        encoding="utf-8",
+    )
+
     rep = evaluate_solver(
         NaiveProximitySolver(),
-        tier="tier3_challenge",
+        tier="tier1_dev",
         mode="fast",
-        unlock_tier3=True,
         seed=42,
+        base_dir=ws,
     )
-    assert rep.n_targets_total == 7
+    assert rep.n_targets_total == 1
     assert rep.n_blind == 1
-    blind_recs = [r for r in rep.records if r.target_id == "MYC_MAX_blind_1NKP"]
-    assert len(blind_recs) == 1
-    b = blind_recs[0]
+    b = rep.records[0]
+    assert b.target_id == "SYN_BLIND_1"
     assert b.status == "blind_predicted"
     assert b.pr_auc is None
     assert b.auroc is None

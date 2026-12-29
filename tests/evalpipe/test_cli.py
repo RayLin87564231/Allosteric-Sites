@@ -22,7 +22,7 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 def test_cli_verify_manifests_default_and_custom(cli_runner: CliRunner) -> None:
     res = cli_runner.invoke(app, ["verify-manifests"])
     assert res.exit_code == 0, res.output
-    assert res.output.count("OK") >= 4
+    assert res.output.count("OK") == 5
     assert "tier1_dev.json" in res.output
 
 

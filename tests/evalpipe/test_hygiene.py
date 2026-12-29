@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import math
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -996,8 +998,6 @@ def test_r3_cutoff_default_and_with_weights_heavy_count_and_backbone_regressions
     make_synthetic_struct_and_graph: Any,
 ) -> None:
     """Verify R3 C-alpha cutoff default (10.0 A) and GraphBundle.with_weights invariants."""
-    import inspect
-
     assert inspect.signature(build_structural_graph).parameters["ca_cutoff_r3"].default == 10.0
 
     # Identity with_weights on R1 preserves heavy_atom_edge_count (never inflates with Cα baseline edges)
@@ -1043,8 +1043,6 @@ def test_graph_bundle_with_weights_rejects_complex_and_bool(
     make_synthetic_struct_and_graph: Any,
 ) -> None:
     """GraphBundle.with_weights strictly rejects complex and bool weight matrices."""
-    import warnings
-
     _, graph = make_synthetic_struct_and_graph(n=10)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

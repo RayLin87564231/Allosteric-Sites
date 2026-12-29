@@ -197,9 +197,12 @@ def test_scaffold_track_c_quantum_unseeded_generated_tests_pass_out_of_box(tmp_p
     assert proc.returncode == 0, f"Generated quantum test_solver.py failed:\n{proc.stdout}\n{proc.stderr}"
 
 
-def test_scaffold_coexists_with_template_under_pyproject_importlib(tmp_path: Path) -> None:
+def test_scaffold_coexists_with_template_under_pyproject_importlib(
+    tmp_path: Path,
+    repo_paths: dict[str, Path],
+) -> None:
     """Scaffolding submissions/my_method alongside submissions/_template collects & passes with pyproject.toml."""
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = repo_paths["root"]
     pyproject_path = repo_root / "pyproject.toml"
     assert "--import-mode=importlib" in pyproject_path.read_text(encoding="utf-8")
 
@@ -219,6 +222,7 @@ def test_scaffold_coexists_with_template_under_pyproject_importlib(tmp_path: Pat
             sys.executable,
             "-m",
             "pytest",
+            "-vv",
             "-c",
             str(pyproject_path),
             "-W",
@@ -233,4 +237,6 @@ def test_scaffold_coexists_with_template_under_pyproject_importlib(tmp_path: Pat
     combined = f"{proc.stdout}\n{proc.stderr}"
     assert proc.returncode == 0, f"Pytest failed across coexisting submission test_solver.py files:\n{combined}"
     assert "ImportPathMismatchError" not in combined
-    assert "6 passed" in proc.stdout
+    assert "_template/test_solver.py::" in proc.stdout
+    assert "my_method/test_solver.py::" in proc.stdout
+    assert "failed" not in proc.stdout.lower()
