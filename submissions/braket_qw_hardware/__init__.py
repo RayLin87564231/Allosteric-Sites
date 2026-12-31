@@ -15,6 +15,7 @@ from .ir import (
     evaluate_all_energies,
     evaluate_bitstring_energy,
     from_qca_backbone_arrays,
+    from_qca_coupled_arrays,
 )
 from .qem import (
     apply_marginal_readout_mitigation,
@@ -49,6 +50,7 @@ __all__ = [
     "fit_tensor_readout_calibration",
     "fold_gate_ops_global",
     "from_qca_backbone_arrays",
+    "from_qca_coupled_arrays",
     "gate_ops_to_braket_circuit",
     "prune_hamiltonian",
     "select_cvar_bitstrings",

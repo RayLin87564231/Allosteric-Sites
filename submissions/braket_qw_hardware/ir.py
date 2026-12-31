@@ -234,3 +234,111 @@ def from_qca_backbone_arrays(
         metadata={"source": "qca_backbone", "spin_sign_convention": "s_k = -Z_k"},
     )
     return ir.standardized() if standardize else ir
+
+
+def from_qca_coupled_arrays(
+    m_out: Sequence[float],
+    g_flank: np.ndarray,
+    proj_gk: np.ndarray,
+    *,
+    clash_matrix: np.ndarray | None = None,
+    p_steps: int = 8,
+    gammas: Sequence[float] | None = None,
+    betas: Sequence[float] | None = None,
+    flank_weight: float = 0.35,
+    coup_weight: float = 0.65,
+    coup_bias: float = 0.40,
+    rot_cost: float = 0.10,
+    standardize: bool = True,
+    target_id: str = "",
+) -> SpinHamiltonianIR:
+    """Convert QCA ``coupled`` (mode x gatekeeper) into an exact pure 2-body Ising IR.
+
+    Replaces the non-polynomial ``tanh(syn_j)`` with analytically variance-scaled
+    ``alpha_j * syn_j`` where ``alpha_j = 1 / sqrt(1 + sum_k proj_gk[k, j]^2)``,
+    guaranteeing ``opaque_multi_qubit_unitary = False`` and native 2-local compilation.
+    """
+    m_arr = np.asarray(m_out, dtype=np.float64)
+    g_arr = np.asarray(g_flank, dtype=np.float64)
+    p_arr = np.asarray(proj_gk, dtype=np.float64)
+    k_mode = int(m_arr.shape[0])
+    if g_arr.shape != (k_mode, k_mode):
+        raise ValueError(f"Expected g_flank shape {(k_mode, k_mode)}, got {g_arr.shape}")
+    if p_arr.ndim != 2 or p_arr.shape[0] != k_mode:
+        raise ValueError(f"Expected proj_gk shape ({k_mode}, k_rot), got {p_arr.shape}")
+    k_rot = int(p_arr.shape[1])
+    k_tot = k_mode + k_rot
+
+    if clash_matrix is None:
+        v_mat = np.zeros((k_rot, k_rot), dtype=np.float64)
+    else:
+        v_mat = np.asarray(clash_matrix, dtype=np.float64)
+        if v_mat.shape != (k_rot, k_rot):
+            raise ValueError(f"Expected clash_matrix shape {(k_rot, k_rot)}, got {v_mat.shape}")
+        v_mat = 0.5 * (v_mat + v_mat.T)
+
+    g_sym = 0.5 * (g_arr + g_arr.T)
+    if gammas is None or betas is None:
+        s_grid = np.linspace(0.5 / p_steps, 1.0 - 0.5 / p_steps, p_steps)
+        g_sched = tuple(float(0.25 + 1.15 * s) for s in s_grid)
+        b_sched = tuple(float(0.80 * (1.0 - 0.72 * s)) for s in s_grid)
+    else:
+        g_sched = tuple(float(x) for x in gammas)
+        b_sched = tuple(float(x) for x in betas)
+
+    h_acc = np.zeros(k_tot, dtype=np.float64)
+    J: dict[tuple[int, int], float] = {}
+    offset = 0.0
+
+    h_acc[:k_mode] += m_arr
+
+    for k in range(k_mode):
+        for l in range(k + 1, k_mode):
+            c = float(2.0 * flank_weight * g_sym[k, l])
+            if abs(c) > 1e-15:
+                J[(k, l)] = c
+
+    for j in range(k_rot):
+        rq = k_mode + j
+        lin_b = float(rot_cost - coup_weight * coup_bias)
+        offset += 0.5 * lin_b
+        h_acc[rq] -= 0.5 * lin_b
+
+        sigma_j = float(np.sqrt(np.sum(p_arr[:, j] ** 2)))
+        alpha_j = 1.0 / math.sqrt(1.0 + sigma_j * sigma_j)
+        for k in range(k_mode):
+            a_kj = float(coup_weight * alpha_j * p_arr[k, j])
+            if abs(a_kj) <= 1e-15:
+                continue
+            h_acc[k] += 0.5 * a_kj
+            J[(k, rq)] = -0.5 * a_kj
+
+    for a in range(k_rot):
+        for b_i in range(a + 1, k_rot):
+            v_ab = float(v_mat[a, b_i])
+            if abs(v_ab) <= 1e-15:
+                continue
+            ra, rb = k_mode + a, k_mode + b_i
+            offset += 0.25 * v_ab
+            h_acc[ra] -= 0.25 * v_ab
+            h_acc[rb] -= 0.25 * v_ab
+            J[(ra, rb)] = 0.25 * v_ab
+
+    h = {q: float(h_acc[q]) for q in range(k_tot) if abs(float(h_acc[q])) > 1e-15}
+    ir = SpinHamiltonianIR(
+        n_qubits=k_tot,
+        h=h,
+        J=J,
+        gammas=g_sched,
+        betas=b_sched,
+        mixer="rx",
+        offset=offset,
+        target_id=target_id,
+        metadata={
+            "source": "qca_coupled_exact_2body",
+            "k_mode": k_mode,
+            "k_rot": k_rot,
+            "spin_sign_convention": "s_k=-Z_k; b_j=(1-Z_rj)/2",
+        },
+    )
+    return ir.standardized() if standardize else ir

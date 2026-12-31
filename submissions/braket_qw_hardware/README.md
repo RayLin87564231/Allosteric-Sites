@@ -14,7 +14,7 @@ Hardware-ready, upstream-decoupled quantum-walk compilation, error mitigation (Q
 
 | Module | Mirrored Unit Test | Role |
 | :--- | :--- | :--- |
-| `ir.py` | `test_ir.py` | `SpinHamiltonianIR` schema, JSON I/O, Parseval $O(\|\mathcal{E}\|)$ standardization, PR #1 `backbone` converter |
+| `ir.py` | `test_ir.py` | `SpinHamiltonianIR` schema, JSON I/O, Parseval $O(\|\mathcal{E}\|)$ standardization, QCA `backbone` & exact 2-body `coupled` converters |
 | `sparsify.py` | `test_sparsify.py` | `all_to_all` / `iqm_grid` pruning, `max_degree` capping, landscape fidelity |
 | `compiler.py` | `test_compiler.py` | Zero-ancilla Pauli-$Z$ Phase-Gadget compilation, edge-coloring depth minimization, Braket `Circuit`, ZNE folding |
 | `budget.py` | `test_budget.py` | On-Demand Braket pricing table, `dry_run=True` guard, `BudgetExceededError`, JSONL audit ledger |
